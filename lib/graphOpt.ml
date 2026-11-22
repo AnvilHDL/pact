@@ -719,8 +719,10 @@ let combinational_codegen (config : Config.compile_config) (graph : event_graph)
           match a.d with
           | DebugFinish
           | DebugPrint _ -> (
-            CliOutput.warning "Thread %d could be combinational but has debug actions; not optimising it" graph.thread_id;
-            (SpanPrinter.print_code_span ~indent:2 ~trunc:(-5) stderr a.span);
+            Except.warn [
+              Except.Text (Printf.sprintf "Thread %d could be combinational but has debug actions; not optimising it" graph.thread_id);
+              Except.codespan_local a.span
+            ];
             false
           )
           | _ -> true

@@ -1,0 +1,6 @@
+error: 'isend' on a_ri.req needs a valid/ack message, but req is declared valid/ready (<<)
+  --> should_fail/isend-on-ready-msg.anvil:12:12
+   |
+12 |     loop { isend a_ri.req(2'd1) >> cycle 1 }
+   |            ^^^^^^^^^^^^^^^^^^^^
+

@@ -23,7 +23,7 @@ let rec evaluate_param_expr (macro_defs : macro_def list) (expr : ParamEnv.param
   | PE_Id id ->
       (match List.find_opt (fun (m: macro_def) -> m.id = id) macro_defs with
       | Some macro -> macro.value
-      | None -> failwith ("Unknown parameter or macro: " ^ id))
+      | None -> raise (TypeError [Text ("Unknown parameter or macro: " ^ id)]))
   | PE_Add (e1, e2) -> (evaluate_param_expr macro_defs e1) + (evaluate_param_expr macro_defs e2)
   | PE_Sub (e1, e2) -> (evaluate_param_expr macro_defs e1) - (evaluate_param_expr macro_defs e2)
   | PE_Mul (e1, e2) -> (evaluate_param_expr macro_defs e1) * (evaluate_param_expr macro_defs e2)
@@ -41,7 +41,7 @@ let rec data_type_size (type_defs : t) (macro_defs : macro_def list) (dtype : da
             | None ->
                 begin match ParamEnv.get_opt (Param param_name) with
                 | Some value -> value
-                | None -> failwith ("Unknown parameter " ^ param_name)
+                | None -> raise (TypeError [Text ("Unknown parameter " ^ param_name)])
                 end
             end
         | ParamEnv.Expr expr -> evaluate_param_expr macro_defs expr
@@ -50,7 +50,7 @@ let rec data_type_size (type_defs : t) (macro_defs : macro_def list) (dtype : da
   | `Named (type_name, params) ->
       let type_def = match Utils.StringMap.find_opt type_name type_defs with
       | Some type_def -> type_def
-      | None -> failwith("Unknown Datatype: "^type_name)
+      | None -> raise (TypeError [Text ("Unknown Datatype: " ^ type_name)])
       in
       ParamConcretise.concretise_dtype type_def.params params type_def.body |> data_type_size type_defs macro_defs
   | `Variant (dt,vlist) as var ->

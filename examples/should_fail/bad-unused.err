@@ -1,0 +1,12 @@
+warning: Value bound to unused is potentially not awaited
+ --> should_fail/bad-unused.anvil:3:5
+  |
+3 |     let unused = { cycle 1 >> 1'b1 };
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: Value does not live long enough in debug print! [Event Id = 11] : 8 |> E | 
+ --> should_fail/bad-unused.anvil:7:7
+  |
+7 |       dprint "Value is %d" (unused);
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

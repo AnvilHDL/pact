@@ -34,9 +34,7 @@ let parse ?recover config =
   (
     try parse_recursive ?recover cunits (ref Utils.StringSet.empty) config toplevel_filename
     with
-      | Except.TypeError msg ->
-        (Except.Text "Type error:")::msg
-          |> raise_compile_error None
+      | Except.TypeError msg -> raise_compile_error None msg
   );
   check_duplicate_procs ?recover !cunits;
   (try SessionHelper.resolve_member_spawns (List.map snd !cunits)
@@ -105,16 +103,11 @@ let compile_units out config cunits =
               (
                 let msg =
                   match exc with
-                  | EventGraph.LifetimeCheckError msg ->
-                    (Text "Borrow checking failed:")::msg
-                  | Except.TypeError msg ->
-                    (Text "Type error:")::msg
-                  | Except.UnimplementedError msg ->
-                    (Text "Unimplemented error:")::msg
-                  | EventGraph.EventGraphError msg ->
-                    (Text "Event graph error:")::msg
-                  | Except.UnknownError msg ->
-                    (Text "Unknown error:")::msg
+                  | EventGraph.LifetimeCheckError msg
+                  | Except.TypeError msg
+                  | Except.UnimplementedError msg
+                  | EventGraph.EventGraphError msg -> msg
+                  | Except.InternalError msg -> internal_error_message msg
                   | _ -> raise exc
                 in
                 raise_compile_error (Some file_name) msg
@@ -149,15 +142,9 @@ let compile_units out config cunits =
     List.iter (fun graphs ->
       try Codegen.generate out config
        {graphs with EventGraph.external_event_graphs = all_event_graphs}with
-      | Except.CodegenError msg ->
-        (Text "Code generation error:")::msg
-          |> raise_compile_error None
-      | Except.UnknownError msg ->
-        (Text "Unknown error during code generation:")::msg
-          |> raise_compile_error None
-      | Except.TypeError msg ->
-        (Text "Type error during code generation:")::msg
-          |> raise_compile_error None
+      | Except.CodegenError msg
+      | Except.TypeError msg -> raise_compile_error None msg
+      | Except.InternalError msg -> raise_compile_error None (internal_error_message msg)
           ) all_collections 
   end
 

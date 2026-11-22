@@ -46,14 +46,3 @@ let string_of_code_span ?(indent = 2) ?(trunc = 0) span =
     with _ -> None
   in
   result
-
-(** Prints out a span of code. See: [string_of_code_span]. *)
-let print_code_span ?(indent = 2) ?(trunc = 0) out span =
-  match string_of_code_span ~indent ~trunc span with
-  | Some s -> output_string out s
-  | None -> ()
-
-let warn msg span _file_name =
-  CliOutput.warning "%s" msg;
-  print_code_span ~indent:2 ~trunc:(-5) stderr span;
-  flush stderr

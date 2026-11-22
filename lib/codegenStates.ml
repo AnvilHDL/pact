@@ -241,7 +241,7 @@ let collect_reg_states config g =
     | `Branch _  -> []
     | `Root (Some _) ->
       if need_delay_reg e then(
-        CliOutput.warning "Added a delay register for event %d in thread %d to prevent a combinational loop. If you do not expect this, please report a bug." e.id g.thread_id;
+        Except.warn [Except.Text (Printf.sprintf "Added a delay register for event %d in thread %d to prevent a combinational loop. If you do not expect this, please report a bug." e.id g.thread_id)];
         let sn = EventStateFormatter.format_syncstate g.thread_id e.id in
         [("logic", sn)]
       )

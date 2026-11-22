@@ -764,7 +764,7 @@ let check_generalized_session
     module_name =
 
   if Option.is_none g.interface_protocol then
-      CliOutput.warning "No interface protocol specified for thread %d in module %s, skipping check" (g.thread_id+1) module_name
+      Except.warn [Except.Text (Printf.sprintf "No interface protocol specified for thread %d in module %s, skipping check" (g.thread_id+1) module_name)]
 
   else
     let protocol_node = Option.get g.interface_protocol in

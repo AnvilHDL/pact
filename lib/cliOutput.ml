@@ -1,8 +1,13 @@
-let styled out code text =
-  let color = Unix.isatty (Unix.descr_of_out_channel out)
+(* Whether output to [out] should be coloured. *)
+let use_color out =
+  Unix.isatty (Unix.descr_of_out_channel out)
     && Sys.getenv_opt "NO_COLOR" = None
-    && Sys.getenv_opt "TERM" <> Some "dumb" in
-  if color then "\027[" ^ code ^ "m" ^ text ^ "\027[0m" else text
+    && Sys.getenv_opt "TERM" <> Some "dumb"
+
+let paint code text = "\027[" ^ code ^ "m" ^ text ^ "\027[0m"
+
+let styled out code text =
+  if use_color out then paint code text else text
 
 let section title =
   Printf.eprintf "\n%s\n" (styled stderr "1;36" title)
@@ -18,10 +23,6 @@ let status fmt =
   Printf.ksprintf (fun message ->
     if !verbose then
       Printf.eprintf "%s %s\n%!" (styled stderr "36" "[info]") message) fmt
-
-let warning fmt =
-  Printf.ksprintf (fun message ->
-    Printf.eprintf "%s %s\n%!" (styled stderr "1;33" "[warning]") message) fmt
 
 let error fmt =
   Printf.ksprintf (fun message ->

@@ -172,7 +172,7 @@ module Typing = struct
       let event_side_root = event_create g (`Root (Some (ctx.current, br_side_info))) in
       (br_side_info, {ctx with current = event_side_root; cg_lt_ctx = context_clear_used ctx.cg_lt_ctx})
 
-    let branch g (ctx : t) (br_info : branch_info) (file_name : identifier): t =
+    let branch g (ctx : t) (br_info : branch_info) : t =
       let new_branch_ends = List.filter (fun (eid : event) -> (not eid.is_recurse)&&(not (match eid.source with `Recurse _ -> true | _ -> false))) br_info.branches_val in
       (* Restarting the thread is how a [recursive] thread loops, so only a
          side that ends in a named [recurse X] makes the branch suspicious.
@@ -185,7 +185,10 @@ module Typing = struct
       let br_info = {br_info with branches_val = new_branch_ends} in
       if List.length br_info.branches_val = 0 then(
         if ends_in_named_recursion then
-          SpanPrinter.warn "Branch with all branches being recursive detected: This may lead to non-termination!" g.thread_codespan file_name;
+          Except.warn [
+            Text "Branch with all branches being recursive detected: This may lead to non-termination!";
+            Except.codespan_local g.thread_codespan
+          ];
         (* Every side recurses, so the branch never completes: its result is a
            join that never fires, marked so enclosing branches drop it too. *)
         let never = event_create g (`Branch (ctx.current, br_info)) in

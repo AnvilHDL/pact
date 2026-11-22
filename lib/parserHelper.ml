@@ -72,9 +72,10 @@ let add_offer_else (arms : (offer_arm_type * expr_node) list)
   | Some body -> arms @ [(OfferAtom OfferWildcard, body)]
 
 let warn_deprecated_wildcard_arm (span : code_span) =
-  SpanPrinter.warn
-    "The '#' wildcard arm is deprecated; use an 'else { ... }' block instead."
-    span ""
+  Except.warn [
+    Text "The '#' wildcard arm is deprecated; use an 'else { ... }' block instead.";
+    Except.codespan_local span
+  ]
 
 
 (* A try decides within the cycle, so it takes only isend and irecv. *)

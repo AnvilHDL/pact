@@ -6,8 +6,28 @@ let with_file_name file_name msg =
   List.map (fun frag ->
     match frag with
     | Codespan (None, codespan) -> Codespan (Some file_name, codespan)
+    | Label (None, codespan, label) -> Label (Some file_name, codespan, label)
     | _ -> frag
   ) msg
+
+let issue_tracker_url = "https://github.com/AnvilHDL/pact/issues"
+
+(* Marks a message as describing a bug in the compiler. *)
+let internal_error_message (msg : Except.error_message) =
+  let open Except in
+  let note = Note ("this is a bug in the Pact compiler; please report it at " ^ issue_tracker_url) in
+  match msg with
+  | Text t :: rest -> (Text ("internal compiler error: " ^ t) :: rest) @ [note]
+  | _ -> (Text "internal compiler error" :: msg) @ [note]
+
+(* Describes an exception that escaped the compiler's own error handling. *)
+let internal_error_of_exn (e : exn) =
+  let text = match e with
+    | Failure s -> s
+    | Invalid_argument s -> "invalid argument: " ^ s
+    | e -> Printexc.to_string e
+  in
+  internal_error_message [Except.Text text]
 
 let raise_compile_error file_name msg =
   let msg = match file_name with
@@ -44,8 +64,7 @@ let rec parse_recursive ?recover cunits parsed_files (config : Config.compile_co
               | Lexer.SyntaxError msg ->
                 let open Except in
                 [
-                  (Text "Syntax error:");
-                  (Text msg);
+                  (Text ("Syntax error: " ^ msg));
                   (Codespan (Some filename, {st = Lexing.lexeme_start_p lexbuf; ed = Lexing.lexeme_end_p lexbuf}))
                 ] |> raise_compile_error (Some filename)
               (* Errors raised by grammar actions keep their own message. *)

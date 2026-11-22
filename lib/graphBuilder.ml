@@ -370,7 +370,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     branch_info.branches_to <- List.map (fun ((c : build_context), _, _) -> c.current) branches;
     branch_info.branches_val <- List.map (fun (_, _, td) -> td.ld.lt.live) branches;
     BuildContext.branch_merge ctx_join (List.map (fun (c, _, _) -> c) branches);
-    let ctx_br = BuildContext.branch graph ctx_join branch_info ci.file_name in
+    let ctx_br = BuildContext.branch graph ctx_join branch_info in
     List.iter (fun (_, br_side, _) -> br_side.branch_event <- Some ctx_br.current) branches;
     let completing = List.filter (fun (_, _, td) -> not (ends_in_recursion td)) branches in
     let dead = List.fold_left (fun l (_, _, td) -> Utils.list_unordered_join l td.ld.lt.dead)
@@ -534,10 +534,10 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
           let binding = Typing.context_lookup ctx'.cg_lt_ctx ident |> Option.get in
           (* no need to wait if the value is current *)
           if td1.ld.lt.live.id <> ctx.current.id && not binding.binding_used then (
-            (* raise (event_graph_error_default "Value is potentially not awaited!" e1.span) *)
-            CliOutput.warning "Value bound to %s is potentially not awaited" ident;
-            (SpanPrinter.print_code_span ~indent:2 ~trunc:(-5) stderr e1.span)
-          ;
+            Except.warn [
+              Text (Printf.sprintf "Value bound to %s is potentially not awaited" ident);
+              Except.codespan_local e1.span
+            ]
           );
           td
       | Let _ -> raise (event_graph_error_default "Discarding expression results!" e.span)
@@ -622,7 +622,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
 
     BuildContext.branch_merge ctx' [ctx_true; ctx_false];
 
-    let ctx_br = BuildContext.branch graph ctx' branch_info ci.file_name in
+    let ctx_br = BuildContext.branch graph ctx' branch_info in
     br_side_true.branch_event <- Some ctx_br.current;
     br_side_false.branch_event <- Some ctx_br.current;
     let lt = {live = ctx_br.current; (* branch event is reached when either split event is reached *)
@@ -692,7 +692,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
 
     ctx_true.current.actions <- (ImmediateSend (send_pack.send_msg_spec, td_send_data.ld, send_pack.send_handshake) |> tag_with_span e.span)::ctx_true.current.actions;
 
-    let ctx_br = BuildContext.branch graph ctx branch_info ci.file_name in
+    let ctx_br = BuildContext.branch graph ctx branch_info in
     br_side_true.branch_event <- Some ctx_br.current;
     br_side_false.branch_event <- Some ctx_br.current;
     let lt = {live = ctx_br.current; (* branch event is reached when either split event is reached *)
@@ -759,7 +759,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
 
     ctx_true.current.actions <- (ImmediateRecv (recv_pack.recv_msg_spec, recv_pack.recv_handshake) |> tag_with_span e.span)::ctx_true.current.actions;
 
-    let ctx_br = BuildContext.branch graph ctx branch_info ci.file_name in
+    let ctx_br = BuildContext.branch graph ctx branch_info in
     br_side_true.branch_event <- Some ctx_br.current;
     br_side_false.branch_event <- Some ctx_br.current;
     let lt = {live = ctx_br.current; (* branch event is reached when either split event is reached *)
@@ -826,7 +826,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         branch_info.branches_val <- branches_val @ [td_default.ld.lt.live];
 
         BuildContext.branch_merge ctx' @@ ctx_default::(List.map (fun (ctx, _, _) -> ctx) branches);
-        let ctx_br = BuildContext.branch graph ctx' branch_info ci.file_name in
+        let ctx_br = BuildContext.branch graph ctx' branch_info in
         List.iter
           (fun (_, br_side, _) ->
             br_side.branch_event <- Some ctx_br.current
@@ -909,7 +909,10 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
           let total_offset_le = MaybeConst.add (binop_td_const e.span Add) (_binop_td_td e.span Add) offset_le inner_le_nd in
           let off_i = MaybeConst.map_off total_offset_le in
           let (off, le') = if off_i < 0 then (
-            CliOutput.warning "The offset is not a constant value for %s, borrowing full range" reg_ident;
+            Except.warn [
+              Text (Printf.sprintf "The offset is not a constant value for %s, borrowing full range" reg_ident);
+              Except.codespan_local e.span
+            ];
             (0, len)
           ) else (off_i, len) in
           let (wire', w') = WireCollection.add_slice graph.thread_id w (MaybeConst.map (fun td -> unwrap_or_err "Invalid indexing in lvalue" e.span td.ld.w) total_offset_le) le' graph.wires in
@@ -929,7 +932,10 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
           let total_offset_le = MaybeConst.add_const field_offset_le (binop_td_const e.span Add) inner_le_nd in
           let off_i = MaybeConst.map_off total_offset_le in
           let (off, le') = if off_i < 0 then (
-            CliOutput.warning "The offset is not a constant value for indirection %s, borrowing full range" field_id;
+            Except.warn [
+              Text (Printf.sprintf "The offset is not a constant value for indirection %s, borrowing full range" field_id);
+              Except.codespan_local e.span
+            ];
             (0, len)
           ) else (off_i, len) in
           let (wi', new_w) = WireCollection.add_slice graph.thread_id w (MaybeConst.map (fun td -> unwrap_or_err "Invalid indexing in indirection" e.span td.ld.w) total_offset_le) le' graph.wires in
@@ -1262,7 +1268,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     
     BuildContext.branch_merge ctx branch_ctxs;
     
-    let ctx_br = BuildContext.branch graph ctx branch_info ci.file_name in
+    let ctx_br = BuildContext.branch graph ctx branch_info in
     List.iter (fun br_side -> br_side.branch_event <- Some ctx_br.current) branch_sides;
     
     (* Merge lifetimes and borrows from all branches *)
@@ -1495,7 +1501,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     let new_ctx = BuildContext.add_rec_var_binding ctx id ctx.current.id in
     let endi = construct_graphIR graph ci new_ctx body in 
     if endi.ld.lt.live.id = ctx.current.id then
-      SpanPrinter.warn "Recursion may not terminate!" e.span ci.file_name;
+      Except.warn [Text "Recursion may not terminate!"; Except.codespan_local e.span];
     endi 
   | Recursor id ->
     let rec_event_id_opt = BuildContext.lookup_rec_var_binding ctx id in

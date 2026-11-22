@@ -1,0 +1,6 @@
+error: Static sync mode mismatch (actual gap = 1 < expected gap 3)!
+ --> should_fail/static_dyn_too_freq_start.anvil:7:17
+  |
+7 |         let r = recv ep.req >>
+  |                 ^^^^^^^^^^^
+

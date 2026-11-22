@@ -16,12 +16,16 @@ let snapshot_parsed_units (cunits : (string * Anvil.Lang.compilation_unit) list)
         b.channels <- channels;
         List.iter (fun ((s : spawn_def ast_node), params) -> s.d.params <- params) spawns) body) saved
 
+let json_warnings () =
+  Anvil.Except.take_warnings ()
+  |> List.concat_map (Anvil.JsonOutput.error_message_to_json_errors "warning")
+
 (** Prints the AST and check results; the AST is produced whenever parsing succeeds. *)
 let compile_with_ast_output config =
   let open Anvil in
   let errors_of msg = JsonOutput.error_message_to_json_errors "error" msg in
   let internal_error what exn =
-    errors_of [Except.Text (Printf.sprintf "Internal compiler error while %s: %s" what (Printexc.to_string exn))]
+    errors_of (CompileHelpers.internal_error_of_exn exn @ [Except.Note ("this happened while " ^ what)])
   in
   let recovered = ref [] in
   let result =
@@ -46,7 +50,7 @@ let compile_with_ast_output config =
           (Some (AstJson.of_compilation_units ~session_at:AstJson.traced_session_at (List.rev_map snd cunits)), [])
         with exn -> (None, internal_error "serialising the AST" exn)
       in
-      JsonOutput.ast_output ast (serialisation_errors @ check_errors)
+      JsonOutput.ast_output ast (serialisation_errors @ check_errors @ json_warnings ())
   in
   print_endline (JsonOutput.json_output_to_string result)
 
@@ -56,7 +60,7 @@ let compile_with_json_output config =
   let json_errors = [Anvil.JsonOutput.{
     error_type = "error";
     path = None;
-    description = [ { kind = "text"; text = Some "Error: a file name must be supplied!"; trace = None } ]
+    description = [ { kind = "text"; text = Some "Error: a file name must be supplied!"; trace = None; label = None } ]
   }] in
     let json_result = Anvil.JsonOutput.failure_output json_errors in
     print_endline (Anvil.JsonOutput.json_output_to_string json_result);
@@ -65,6 +69,11 @@ let compile_with_json_output config =
     compile_with_ast_output config
   else begin
     let temp_file = Filename.temp_file "anvil_output" ".sv" in
+    let fail msg =
+      (try Sys.remove temp_file with _ -> ());
+      let json_errors = Anvil.JsonOutput.error_message_to_json_errors "error" msg @ json_warnings () in
+      print_endline (Anvil.JsonOutput.json_output_to_string (Anvil.JsonOutput.failure_output json_errors))
+    in
     try
       let temp_out = open_out temp_file in
       (try
@@ -72,6 +81,7 @@ let compile_with_json_output config =
         close_out temp_out;
         let output_content = In_channel.with_open_text temp_file In_channel.input_all in
         let json_result = Anvil.JsonOutput.success_output output_content in
+        let json_result = Anvil.JsonOutput.{ json_result with errors = json_warnings () } in
         print_endline (Anvil.JsonOutput.json_output_to_string json_result)
       with
         | exn ->
@@ -80,12 +90,13 @@ let compile_with_json_output config =
       );
       Sys.remove temp_file
     with
-    | Anvil.CompileHelpers.CompileError msg ->
-      (try Sys.remove temp_file with _ -> ());
-      let json_errors = Anvil.JsonOutput.error_message_to_json_errors "error" msg in
-      let json_result = Anvil.JsonOutput.failure_output json_errors in
-      print_endline (Anvil.JsonOutput.json_output_to_string json_result)
+    | Anvil.CompileHelpers.CompileError msg -> fail msg
+    | e -> fail (Anvil.CompileHelpers.internal_error_of_exn e)
   end
+
+let print_warnings () =
+  Anvil.Except.take_warnings ()
+  |> List.iter (Anvil.DiagnosticPrinter.print stderr Anvil.DiagnosticPrinter.Warning)
 
 let compile_with_normal_output config =
   let open Anvil.Config in
@@ -97,29 +108,21 @@ let compile_with_normal_output config =
       | Some filename -> open_out (Printf.sprintf "%s.anvil.sv" filename)
       | None -> stdout
     in
+    let fail msg =
+      if Option.is_some config.output_filename then
+        close_out_noerr out_channel;
+      print_warnings ();
+      Anvil.DiagnosticPrinter.print stderr Anvil.DiagnosticPrinter.Error msg;
+      exit 1
+    in
     try
       Anvil.CompileDriver.compile out_channel config;
       if Option.is_some config.output_filename then
-        close_out out_channel
+        close_out out_channel;
+      print_warnings ()
     with
-    |  Anvil.CompileHelpers.CompileError msg ->
-      if Option.is_some config.output_filename then
-        close_out_noerr out_channel;
-      let open Anvil.Lang in
-      Anvil.CliOutput.error "Compilation failed";
-      let open Anvil.Except in
-      List.iter (
-        function
-        | Text msg_text -> Printf.eprintf "%s\n" msg_text
-        | Codespan (_, span) -> (
-          let file_name = span.st.pos_fname in
-          if file_name <> "" then (
-            Printf.eprintf "%s:%d:%d:\n" file_name span.st.pos_lnum (span.st.pos_cnum - span.st.pos_bol + 1);
-            Anvil.SpanPrinter.print_code_span ~indent:2 ~trunc:(-5) stderr span
-          )
-        )
-      ) msg;
-      exit 1
+    | Anvil.CompileHelpers.CompileError msg -> fail msg
+    | e -> fail (Anvil.CompileHelpers.internal_error_of_exn e)
   end
 
 let () =

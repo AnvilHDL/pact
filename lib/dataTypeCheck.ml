@@ -1,7 +1,8 @@
 open Lang
 
 module DTypeCheck = struct
-  let warn = SpanPrinter.warn
+  let warn msg span _file_name =
+    Except.warn [Text msg; Except.codespan_local span]
 
   let type_error msg span =
     raise (Except.TypeError [Text msg; Except.codespan_local span])

@@ -1,0 +1,6 @@
+error: 'irecv' on e.req needs a valid/ready message, but req is declared valid/ack (>>)
+ --> should_fail/irecv-on-ack-msg.anvil:6:20
+  |
+6 |     loop { let v = irecv e.req >> dprint "got %d" (v); cycle 1 }
+  |                    ^^^^^^^^^^^
+

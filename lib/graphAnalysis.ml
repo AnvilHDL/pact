@@ -37,7 +37,7 @@ let find_graph_root events =
   match find_graph_root_opt events with
   | Some ev -> ev
   | None ->
-      raise (Except.unknown_error_default "Event graph has no root event!")
+      raise (Except.internal_error "Event graph has no root event!")
 
 (* returns immediate predecessors *)
 let imm_preds_with_recurse include_recurse ev =
@@ -172,7 +172,7 @@ let event_succ_distance non_succ_dist msg_dist_f later_dist_f either_dist_f even
     let d =
       let rec get_d src = 
       match src with
-    | `Root None -> raise (Except.unknown_error_default "Unexpected root!")
+    | `Root None -> raise (Except.internal_error "Unexpected root!")
     | `Later (ev1, ev2) -> later_dist_f (get_dist ev1) (get_dist ev2)
     | `Seq (ev1, ad) ->
       let d1 = get_dist ev1 in
@@ -204,7 +204,7 @@ let event_succ_distance non_succ_dist msg_dist_f later_dist_f either_dist_f even
     | `Recurse (src, id) ->
       let ev' = List.find (fun e -> e.id = id) ev'.graph.events in
       get_d src |> either_dist_f (get_dist ev')
-    | _ -> raise (Except.unknown_error_default "Unexpected event source!")
+    | _ -> raise (Except.internal_error "Unexpected event source!")
     in
     get_d ev'.source 
   in
@@ -395,7 +395,7 @@ let make_branch_root_delay_checker events =
            List.exists (fun t -> has_only_empty_path_to_recurse e t [] = Reaches true) terminal_events
          | Reaches false -> false
          | DoesntReach _ ->
-           raise (Except.unknown_error_default "Unexpected case in branch root delay checker!"))
+           raise (Except.internal_error "Unexpected case in branch root delay checker!"))
 
 let event_is_dominant e1 e2 =
   let preds = (event_predecessors e1) @ [e1] in
@@ -496,7 +496,7 @@ let events_pred_min_dist ev =
         List.iter (fun e -> update_dist e v) join_nodes
       (* A back edge only leads to an earlier occurrence; follow the forward source. *)
       | `Recurse (src, _) -> from_source src
-      | _ -> raise (Except.unknown_error_default "Unexpected event source!")
+      | _ -> raise (Except.internal_error "Unexpected event source!")
       in
       from_source e.source
     );
