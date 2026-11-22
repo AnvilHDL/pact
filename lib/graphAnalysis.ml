@@ -648,10 +648,10 @@ let events_max_dist events lookup_message ev =
           let m =
             List.fold_left (fun v e ->
               if is_pred e then
-                Int.min v (-pred_min_dist.(e.id))
+                Int.max v (-pred_min_dist.(e.id))
               else
                 v
-            ) event_distance_max br_side.owner_branch.branches_to
+            ) (-event_distance_max) br_side.owner_branch.branches_to
           in
           let e = List.hd br_side.owner_branch.branches_to in
           update_min2_outs m e e'
