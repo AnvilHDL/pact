@@ -71,7 +71,7 @@ let codegen_spawns printer (graphs : event_graph_collection) (g : proc_graph) =
       let parent_endpoint_name = CodegenFormat.canonicalize_endpoint_name param_ident (List.hd g.threads |> fst) in
       let channel_class = MessageCollection.lookup_channel_class graphs.channel_classes parent_endpoint.channel_class |> Option.get in
       let msg_connections = fun (msg : message_def) ->
-        let msg = ParamConcretise.concretise_message channel_class.params parent_endpoint.channel_params msg in
+        let msg = ParamConcretise.concretise_message channel_class.name channel_class.params parent_endpoint.channel_params msg in
         let sync_connections =
           (if CodegenPort.message_has_valid_port msg then
             [format_connection

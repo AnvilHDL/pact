@@ -1119,29 +1119,6 @@
 					}
 				},
 				{
-					"match": "\\b(shared)\\b",
-					"name": "storage.modifier.shared.anvil"
-				},
-				{
-					"match": "(?<=\\))\\s*([A-Za-z_][A-Za-z0-9_]*)\\s+(?=assigned\\b)",
-					"captures": {
-						"1": {
-							"name": "variable.other.shared.anvil"
-						}
-					}
-				},
-				{
-					"match": "\\b(assigned)\\s+(by)\\b",
-					"captures": {
-						"1": {
-							"name": "storage.modifier.anvil"
-						},
-						"2": {
-							"name": "storage.modifier.anvil"
-						}
-					}
-				},
-				{
 					"match": "\\b(loop|recursive)\\b",
 					"name": "keyword.control.thread.anvil"
 				}
@@ -1266,24 +1243,13 @@
 					}
 				},
 				{
-					"match": "\\b(set|put)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+					"match": "\\b(set)\\s+([A-Za-z_][A-Za-z0-9_]*)",
 					"captures": {
 						"1": {
 							"name": "keyword.control.assign.anvil"
 						},
 						"2": {
 							"name": "variable.other.register.anvil"
-						}
-					}
-				},
-				{
-					"match": "\\b(sync)\\s+([A-Za-z_][A-Za-z0-9_]*)",
-					"captures": {
-						"1": {
-							"name": "keyword.control.anvil"
-						},
-						"2": {
-							"name": "variable.other.anvil"
 						}
 					}
 				},
@@ -1335,13 +1301,10 @@
 					}
 				},
 				{
-					"match": "(#)\\s*(flat)?\\s*(?=\\{)",
+					"match": "(#)\\s*(?=\\{)",
 					"captures": {
 						"1": {
 							"name": "keyword.operator.concat.anvil"
-						},
-						"2": {
-							"name": "keyword.control.anvil"
 						}
 					}
 				},
@@ -1358,7 +1321,7 @@
 					"name": "keyword.control.offer.anvil"
 				},
 				{
-					"match": "\\b(if|else|match|try|cycle|with|generate|generate_seq|dprint|dfinish|in|flat)\\b",
+					"match": "\\b(if|else|match|try|cycle|with|generate|generate_seq|dprint|dfinish|in)\\b",
 					"name": "keyword.control.anvil"
 				},
 				{

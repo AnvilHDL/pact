@@ -67,7 +67,6 @@ let token_of_terminal : type a. a I.terminal -> Parser.token option = function
   | I.T_KEYWORD_REC -> Some Parser.KEYWORD_REC
   | I.T_KEYWORD_LEFT -> Some Parser.KEYWORD_LEFT
   | I.T_KEYWORD_RIGHT -> Some Parser.KEYWORD_RIGHT
-  | I.T_KEYWORD_PUT -> Some Parser.KEYWORD_PUT
   | I.T_KEYWORD_FORALL -> Some Parser.KEYWORD_FORALL
   | I.T_FORALL_SYMBOL -> Some Parser.FORALL_SYMBOL
   | I.T_NOT_SYMBOL -> Some Parser.NOT_SYMBOL
@@ -76,7 +75,6 @@ let token_of_terminal : type a. a I.terminal -> Parser.token option = function
   | I.T_KEYWORD_POOL -> Some Parser.KEYWORD_POOL
   | I.T_KEYWORD_GENERATE -> Some Parser.KEYWORD_GENERATE
   | I.T_KEYWORD_GENERATE_SEQ -> Some Parser.KEYWORD_GENERATE_SEQ
-  | I.T_KEYWORD_FLAT -> Some Parser.KEYWORD_FLAT
   | I.T_KEYWORD_IF -> Some Parser.KEYWORD_IF
   | I.T_KEYWORD_ELSE -> Some Parser.KEYWORD_ELSE
   | I.T_KEYWORD_LET -> Some Parser.KEYWORD_LET
@@ -89,7 +87,6 @@ let token_of_terminal : type a. a I.terminal -> Parser.token option = function
   | I.T_KEYWORD_TYPE -> Some Parser.KEYWORD_TYPE
   | I.T_KEYWORD_SET -> Some Parser.KEYWORD_SET
   | I.T_KEYWORD_MATCH -> Some Parser.KEYWORD_MATCH
-  | I.T_KEYWORD_SYNC -> Some Parser.KEYWORD_SYNC
   | I.T_KEYWORD_DYN -> Some Parser.KEYWORD_DYN
   | I.T_KEYWORD_CYCLE -> Some Parser.KEYWORD_CYCLE
   | I.T_KEYWORD_REG -> Some Parser.KEYWORD_REG
@@ -113,9 +110,6 @@ let token_of_terminal : type a. a I.terminal -> Parser.token option = function
   | I.T_DEC_LITERAL -> Some (Parser.DEC_LITERAL "")
   | I.T_HEX_LITERAL -> Some (Parser.HEX_LITERAL "")
   | I.T_STR_LITERAL -> Some (Parser.STR_LITERAL "")
-  | I.T_KEYWORD_SHARED -> Some Parser.KEYWORD_SHARED
-  | I.T_KEYWORD_ASSIGNED -> Some Parser.KEYWORD_ASSIGNED
-  | I.T_KEYWORD_BY -> Some Parser.KEYWORD_BY
 
 (* Source spelling of a token without a payload. *)
 let spelling : Parser.token -> string option = function
@@ -180,7 +174,6 @@ let spelling : Parser.token -> string option = function
   | Parser.KEYWORD_REC -> Some "rec"
   | Parser.KEYWORD_LEFT -> Some "left"
   | Parser.KEYWORD_RIGHT -> Some "right"
-  | Parser.KEYWORD_PUT -> Some "put"
   | Parser.KEYWORD_FORALL -> Some "forall"
   | Parser.FORALL_SYMBOL -> Some "∀"
   | Parser.NOT_SYMBOL -> Some " ̸"
@@ -189,7 +182,6 @@ let spelling : Parser.token -> string option = function
   | Parser.KEYWORD_POOL -> Some "pool"
   | Parser.KEYWORD_GENERATE -> Some "generate"
   | Parser.KEYWORD_GENERATE_SEQ -> Some "generate_seq"
-  | Parser.KEYWORD_FLAT -> Some "flat"
   | Parser.KEYWORD_IF -> Some "if"
   | Parser.KEYWORD_ELSE -> Some "else"
   | Parser.KEYWORD_LET -> Some "let"
@@ -202,7 +194,6 @@ let spelling : Parser.token -> string option = function
   | Parser.KEYWORD_TYPE -> Some "type"
   | Parser.KEYWORD_SET -> Some "set"
   | Parser.KEYWORD_MATCH -> Some "match"
-  | Parser.KEYWORD_SYNC -> Some "sync"
   | Parser.KEYWORD_DYN -> Some "dyn"
   | Parser.KEYWORD_CYCLE -> Some "cycle"
   | Parser.KEYWORD_REG -> Some "reg"
@@ -220,9 +211,6 @@ let spelling : Parser.token -> string option = function
   | Parser.KEYWORD_F -> Some "F"
   | Parser.KEYWORD_OFFER -> Some "offer"
   | Parser.KEYWORD_TRY -> Some "try"
-  | Parser.KEYWORD_SHARED -> Some "shared"
-  | Parser.KEYWORD_ASSIGNED -> Some "assigned"
-  | Parser.KEYWORD_BY -> Some "by"
   | Parser.INT _ | Parser.IDENT _ | Parser.BIT_LITERAL _ | Parser.DEC_LITERAL _ | Parser.HEX_LITERAL _ | Parser.STR_LITERAL _ | Parser.EOF -> None
 
 let is_word s =

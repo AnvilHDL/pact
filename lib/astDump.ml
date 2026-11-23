@@ -70,7 +70,6 @@ let expr_parts (e : expr) : string * (string option * expr_node) list =
   | Join (a, b) -> (";", [(Some "first", a); (Some "then", b)])
   | Wait (a, b) -> (">>", [(Some "first", a); (Some "then", b)])
   | Cycle n -> (Printf.sprintf "cycle %d" n, [])
-  | Sync i -> ("sync " ^ i, [])
   | IfExpr (c, t, f, fair) -> ((if fair then "fair if" else "if"), [(Some "cond", c); (Some "then", t); (Some "else", f)])
   | TryRecv (id, rp, ok, fail) ->
     (Printf.sprintf "try %s = %s %s" id (recv_kw rp) (string_of_msg_spec rp.recv_msg_spec),
@@ -85,7 +84,7 @@ let expr_parts (e : expr) : string * (string option * expr_node) list =
      @ List.map (fun b -> (Some "base", b)) (Option.to_list base))
   | Index (a, idx) -> ("[" ^ string_of_index idx ^ "]", [(None, a)])
   | Indirect (a, f) -> ("." ^ f, [(None, a)])
-  | Concat (es, _) -> ("concat", plain es)
+  | Concat es -> ("concat", plain es)
   | Cast (a, dt) -> ("cast " ^ string_of_data_type dt, [(None, a)])
   | Ready m -> ("ready " ^ string_of_msg_spec m, [])
   | Probe m -> ("probe " ^ string_of_msg_spec m, [])
@@ -108,7 +107,6 @@ let expr_parts (e : expr) : string * (string option * expr_node) list =
   | Debug DebugFinish -> ("dfinish", [])
   | Send sp -> (send_kw sp ^ " " ^ string_of_msg_spec sp.send_msg_spec, [(Some "data", sp.send_data)])
   | Recv rp -> (recv_kw rp ^ " " ^ string_of_msg_spec rp.recv_msg_spec, [])
-  | SharedAssign (i, v) -> ("put " ^ i, [(None, v)])
   | List es -> ("list", plain es)
   | Recursion (id, body) -> ("rec " ^ id, [(None, body)])
   | Recursor id -> ("recurse " ^ id, [])

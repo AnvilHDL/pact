@@ -34,15 +34,7 @@ type atomic_delay = [
     (** receiving of a message; [Instant] receives complete in the same cycle *)
   | `Choice of Lang.message_specifier list list * Lang.handshake_kind * bool
     (** making a choice among message groups; an [Instant] choice does not wait; the flag marks a [fair xoffer] *)
-  | `Sync of Lang.identifier (** synchronising on a local shared value *)
 ]
-
-type global_lowering_data =
-{
-  mutable w : wire option;
-  glt : Lang.sig_lifetime;
-  gdtype : Lang.data_type;
-}
 
 (** Describe a time window that starts with an eventl ({!live}) and ends with an
 {{!event_pat}event pattern} ({!dead}) *)
@@ -76,11 +68,6 @@ and lowering_data = {
 and node_data = {
   ld : lowering_data;
 }
-and shared_var_info = {
-  assigning_thread : int;
-  value : global_lowering_data;
-  mutable assigned_at : event option;
-}
 
 (** Lvalue information after resolving indirection and indexing. *)
 and lvalue_info = {
@@ -93,7 +80,6 @@ and action =
   | DebugPrint of string * lowering_data list (** debug print ([dprint]) *)
   | DebugFinish (** [dfinish] *)
   | RegAssign of lvalue_info * lowering_data (** register assignment (technically this is not performed instantly) *)
-  | PutShared of string * shared_var_info * lowering_data
   | ImmediateSend of Lang.message_specifier * lowering_data * Lang.handshake_kind
   | ImmediateRecv of Lang.message_specifier * Lang.handshake_kind
 
@@ -216,7 +202,6 @@ type proc_graph = {
   name: Lang.identifier;
   extern_module: string option;
   threads: (event_graph * Lang.message_specifier option) list;
-  shared_vars_info : (Lang.identifier, shared_var_info) Hashtbl.t;
   messages : MessageCollection.t;
   proc_body : Lang.proc_def_body_maybe_extern;
   spawns : (Lang.identifier * (Lang.spawn_def Lang.ast_node)) list; 

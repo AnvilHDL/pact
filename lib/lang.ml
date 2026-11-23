@@ -523,7 +523,6 @@ and expr =
   | Join of expr_node * expr_node (** [a; b] *)
   | Wait of expr_node * expr_node (** [a => b] *)
   | Cycle of int
-  | Sync of identifier (** synchronise on a shared value *)
   | IfExpr of expr_node * expr_node * expr_node * bool (** [fair if] when the flag is set: both outcomes recur *)
   | TryRecv of identifier * recv_pack * expr_node * expr_node (** try recv *)
   | TrySend of send_pack * expr_node * expr_node (** try send *)
@@ -531,7 +530,7 @@ and expr =
   | Record of identifier * (identifier * expr_node) list * expr_node option (** constructing a record-type value *)
   | Index of expr_node * index (** an element of an array ([a[3]]) *)
   | Indirect of expr_node * identifier (** a member of a record ([a.b]) *)
-  | Concat of expr_node list * bool
+  | Concat of expr_node list (** concatenate the bits of values ([#{a, b}]) *)
   | Cast of expr_node * data_type (** cast an expression to a specific data type *)
   | Ready of message_specifier (** [ready(a, b)] *)
   | Probe of message_specifier (** [probe(a, b)] *)
@@ -545,7 +544,6 @@ and expr =
   | Debug of debug_op
   | Send of send_pack
   | Recv of recv_pack
-  | SharedAssign of identifier * expr_node (** make ready a shared value *)
   | List of expr_node list (** array/list of expressions *)
   | Recursion of identifier * expr_node (** define a recursive block *)
   | Recursor of identifier  (** invoke a recursive block *)
@@ -615,13 +613,6 @@ and args_spawn =
   | SingleEp of identifier
   | IndexedEp of identifier * array_index_concrete
 
-(* TODO: specify the type? *)
-type shared_var_def = {
-  ident: identifier;
-  assigning_thread: int;
-  shared_lifetime: sig_lifetime;
-}
-
 type interface_spawn = {
   intfc_id : identifier;
   intfc_args : identifier list;
@@ -635,7 +626,6 @@ type proc_def_body = {
   (* processes spawned by this process *)
   spawns: spawn_def ast_node list;
   regs: reg_def ast_node list;
-  shared_vars: shared_var_def ast_node list;  (* New field *)
   (* prog: expr; *)
   threads: (expr_node * message_specifier option) list; (** the second component is the optional reset signal *)
 }
@@ -753,181 +743,124 @@ let get_message_direction (msg_dir : message_direction)
 
 let string_of_channel_class (cc : channel_class_def) : string =
   Printf.sprintf "Channel class %s" cc.name
-let rec string_of_expr (e : expr) : string =
-  match e with
-  | Literal lit -> "Literal " ^ string_of_literal lit
-  | Identifier id -> "Identifier " ^ id
-  | Let (ids, dtype_opt, e) ->
-      let ty_str = match dtype_opt with Some dt -> ": " ^ string_of_data_type dt | None -> "" in
-      "Let (" ^ String.concat ", " ids ^ ty_str ^ " = " ^ string_of_expr e.d ^ ")"
-  | Assign (lv, n) -> "Assign (" ^ string_of_lvalue lv ^ ", " ^ string_of_expr n.d ^ ")"
-  | Call (f, args) ->
-      "Call " ^ f ^ "(" ^ String.concat ", " (List.map (fun a -> string_of_expr a.d) args) ^ ")"
-  | Binop (op, e1, e2_sol) ->
-      let rhs = match e2_sol with
-        | `Single e2 -> string_of_expr e2.d
-        | `List es -> "[" ^ String.concat "; " (List.map (fun e -> string_of_expr e.d) es) ^ "]"
-      in
-      "Binop (" ^ string_of_binop op ^ ", " ^ string_of_expr e1.d ^ ", " ^ rhs ^ ")"
-  | Unop (op, e) -> "Unop (" ^ string_of_unop op ^ ", " ^ string_of_expr e.d ^ ")"
-  | Tuple es ->
-      (match es with
-       | [] -> "Unit"
-       | _ -> "Tuple (" ^ String.concat ", " (List.map (fun e -> string_of_expr e.d) es) ^ ")")
-  | Join (e1, e2) -> "Join (" ^ string_of_expr e1.d ^ "; " ^ string_of_expr e2.d ^ ")"
-  | Wait (e1, e2) -> "Wait (" ^ string_of_expr e1.d ^ " => " ^ string_of_expr e2.d ^ ")"
-  | Cycle n -> "Cycle " ^ string_of_int n
-  | Sync id -> "Sync " ^ id
-  | IfExpr (cond, then_e, else_e, fair) ->
-      (if fair then "Fair" else "") ^ "If (" ^ string_of_expr cond.d ^ ") { " ^ string_of_expr then_e.d ^ " } else { " ^ string_of_expr else_e.d ^ " }"
-  | TryRecv (id, rp, ok_e, fail_e) ->
-      "TryRecv " ^ id ^ " <- " ^ string_of_msg_spec rp.recv_msg_spec ^
-      " { ok: " ^ string_of_expr ok_e.d ^ ", fail: " ^ string_of_expr fail_e.d ^ " }"
-  | TrySend (sp, ok_e, fail_e) ->
-      "TrySend " ^ string_of_msg_spec sp.send_msg_spec ^ "(" ^ string_of_expr sp.send_data.d ^ ")" ^
-      " { ok: " ^ string_of_expr ok_e.d ^ ", fail: " ^ string_of_expr fail_e.d ^ " }"
-  | Send sp ->
-      (match sp.send_handshake with Instant -> "ISend " | Blocking -> "Send ")
-      ^ string_of_msg_spec sp.send_msg_spec ^ "(" ^ string_of_expr sp.send_data.d ^ ")"
-  | Recv rp ->
-      (match rp.recv_handshake with Instant -> "IRecv " | Blocking -> "Recv ")
-      ^ string_of_msg_spec rp.recv_msg_spec
-  | Construct (spec, e_opt) ->
-      let payload = match e_opt with Some e -> "(" ^ string_of_expr e.d ^ ")" | None -> "" in
-      "Construct " ^ spec.variant_ty_name ^ "::" ^ spec.variant ^ payload
-  | Record (name, fields, base_opt) ->
-      let fields_str = String.concat ", " (List.map (fun (f, e) -> f ^ " = " ^ string_of_expr e.d) fields) in
-      let base_str = match base_opt with Some b -> " | " ^ string_of_expr b.d | None -> "" in
-      "Record " ^ name ^ " { " ^ fields_str ^ base_str ^ " }"
-  | Index (arr, idx) ->
-      "Index (" ^ string_of_expr arr.d ^ ", " ^ string_of_index idx ^ ")"
-  | Indirect (e, field) ->
-      "Indirect (" ^ string_of_expr e.d ^ ", " ^ field ^ ")"
-  | Concat (es, is_flat) ->
-      "Concat" ^ (if is_flat then "[flat]" else "") ^
-      " {" ^ String.concat ", " (List.map (fun e -> string_of_expr e.d) es) ^ "}"
-  | Cast (e, dt) ->
-      "Cast (" ^ string_of_expr e.d ^ " as " ^ string_of_data_type dt ^ ")"
-  | Ready msg_spec -> "Ready (" ^ string_of_msg_spec msg_spec ^ ")"
-  | Probe msg_spec -> "Probe (" ^ string_of_msg_spec msg_spec ^ ")"
-  | Read lv -> "Read (" ^ string_of_lvalue lv ^ ")"
-  | SharedAssign (id, e) -> "SharedAssign (" ^ id ^ ", " ^ string_of_expr e.d ^ ")"
-  | List es ->
-      "List [" ^ String.concat "; " (List.map (fun e -> string_of_expr e.d) es) ^ "]"
-  | Recursion (id, body) ->
-      "Recursion " ^ id ^ " { " ^ string_of_expr body.d ^ " }"
-  | Recursor id -> "Recursor " ^ id
-  | Recurse -> "Recurse"
-  | Match (e, arms) ->
-      let arm_str (pat, body_opt) =
-        string_of_expr pat.d ^ (match body_opt with Some b -> " -> " ^ string_of_expr b.d | None -> "")
-      in
-      "Match (" ^ string_of_expr e.d ^ ") { " ^ String.concat " | " (List.map arm_str arms) ^ " }"
-  | Debug dbg ->
-      (match dbg with
-       | DebugPrint (fmt, args) ->
-           "Debug:print(\"" ^ fmt ^ "\"" ^
-           (if args = [] then "" else ", " ^ String.concat ", " (List.map (fun a -> string_of_expr a.d) args)) ^ ")"
-       | DebugFinish -> "Debug:finish")
-  | XOffer (arms, sel_opt, fair) ->
-      let arm_str (arm_ty, body) =
-        string_of_offer_arm arm_ty ^ " -> " ^ string_of_expr body.d
-      in
-      let sel_str = match sel_opt with
-        | Some (s, OrderRotate) -> " sel=" ^ s
-        | Some (s, OrderTree) -> " tree sel=" ^ s
-        | None -> "" in
-      (if fair then "FairXOffer" else "XOffer") ^ sel_str ^ " { " ^ String.concat " | " (List.map arm_str arms) ^ " }"
-  | Offer arms ->
-      let arm_str (arm_ty, body) =
-        string_of_offer_arm arm_ty ^ " -> " ^ string_of_expr body.d
-      in
-      "Offer { " ^ String.concat " | " (List.map arm_str arms) ^ " }"
-  | OfferMatch (arms, cases) ->
-      let arm_str (arm_ty, body) =
-        string_of_offer_arm arm_ty ^ " -> " ^ string_of_expr body.d
-      in
-      let case_str (on, body) = string_of_match_on on ^ " -> " ^ string_of_expr body.d in
-      "Offer { " ^ String.concat " | " (List.map arm_str arms) ^ " } Match { "
-      ^ String.concat " | " (List.map case_str cases) ^ " }"
 
-and string_of_match_on = function
+(** How a binary operator is written in Pact. *)
+let binop_symbol (binop : binop) : string =
+  match binop with
+  | Add -> "+"
+  | Sub -> "-"
+  | Xor -> "^"
+  | And -> "&"
+  | Or -> "|"
+  | LAnd -> "&&"
+  | LOr -> "||"
+  | Lt -> "<"
+  | Gt -> ">"
+  | Lte -> "<="
+  | Gte -> ">="
+  | Shl -> "shl"
+  | Shr -> "shr"
+  | Eq -> "=="
+  | Neq -> "!="
+  | Mul -> "*"
+  | In -> "in"
+
+let string_of_match_on = function
   | Some [m] -> string_of_msg_spec m
   | Some ms -> "{" ^ String.concat ", " (List.map string_of_msg_spec ms) ^ "}"
   | None -> "*"
 
-and string_of_offer_arm_type arm : string =
-  match arm with
-  | OfferSend sp ->
-      (match sp.send_handshake with Instant -> "ISend " | Blocking -> "Send ")
-      ^ string_of_msg_spec sp.send_msg_spec ^ "(" ^ string_of_expr sp.send_data.d ^ ")"
-  | OfferRecv (id, rp) ->
-      (match rp.recv_handshake with Instant -> "IRecv " | Blocking -> "Recv ")
-      ^ id ^ " <- " ^ string_of_msg_spec rp.recv_msg_spec
-  | OfferWildcard -> "_"
-
-and string_of_offer_arm (arm : offer_arm_type) : string =
-  match arm with
-  | OfferAtom atom -> string_of_offer_arm_type atom
-  | OfferConjunction arms -> "&(" ^ String.concat ", " (List.map string_of_offer_arm_type arms) ^ ")"
+(* Printers in Pact syntax, used in error messages. *)
+let rec string_of_expr (e : expr) : string =
+  let operand (n : expr_node) =
+    match n.d with
+    | Binop _ -> "(" ^ string_of_expr n.d ^ ")"
+    | _ -> string_of_expr n.d
+  in
+  let list (l : expr_node list) = String.concat ", " (List.map (fun (n : expr_node) -> string_of_expr n.d) l) in
+  match e with
+  | Literal lit -> string_of_literal lit
+  | Identifier id -> id
+  | Read lv -> "*" ^ string_of_lvalue lv
+  | Binop (op, e1, `Single e2) -> operand e1 ^ " " ^ binop_symbol op ^ " " ^ operand e2
+  | Binop (op, e1, `List l) -> operand e1 ^ " " ^ binop_symbol op ^ " {" ^ list l ^ "}"
+  | Unop (op, e') -> string_of_unop op ^ operand e'
+  | Index (e', idx) -> operand e' ^ "[" ^ string_of_index idx ^ "]"
+  | Indirect (e', field) -> operand e' ^ "." ^ field
+  | Call (f, args) -> "call " ^ f ^ "(" ^ list args ^ ")"
+  | Tuple [] -> "()"
+  | _ -> "..."
 
 and string_of_lvalue (lv : lvalue) : string =
   match lv with
-  | Reg id -> "Reg " ^ id
-  | Indexed (lv, idx) -> "Indexed (" ^ string_of_lvalue lv ^ ", " ^ string_of_index idx ^ ")"
-  | Indirected (lv, id) -> "Indirected (" ^ string_of_lvalue lv ^ ", " ^ id ^ ")"
+  | Reg id -> id
+  | Indexed (lv, idx) -> string_of_lvalue lv ^ "[" ^ string_of_index idx ^ "]"
+  | Indirected (lv, id) -> string_of_lvalue lv ^ "." ^ id
 
 and string_of_index (idx : index) : string =
   match idx with
-  | Single e -> "Single (" ^ string_of_expr e.d ^ ")"
-  | Range (e1, e2) -> "Range (" ^ string_of_expr e1.d ^ ", " ^ string_of_expr e2.d ^ ")"
-
+  | Single e -> string_of_expr e.d
+  | Range (e1, e2) -> string_of_expr e1.d ^ " +: " ^ string_of_expr e2.d
 
 and string_of_data_type (dtype : data_type) : string =
   match dtype with
-  | `Logic -> "Logic"
-  | `Array (d,n) ->
-    let n' = match n with
-      | ParamEnv.Concrete n -> string_of_int n
-      | ParamEnv.Param s   -> "Param(" ^ s ^ ")"
-      | ParamEnv.Expr _    -> "Expr(...)"
+  | `Logic -> "logic"
+  | `Array _ ->
+    let rec dims (dt : data_type) =
+      match dt with
+      | `Array (d, n) -> let (base, ns) = dims d in (base, n :: ns)
+      | base -> (base, [])
     in
-    "Array[" ^ n' ^ "] (" ^ string_of_data_type d ^ ")"
-  | `Variant (_, (id_opt_list)) ->
-      "Variant (" ^ String.concat ", " (List.map (fun {d = (id, dt_opt, val_opt); _} ->
-        match (dt_opt, val_opt) with
-        | (Some dt, None) -> id ^ ": " ^ string_of_data_type dt
-        | (None, Some lit) -> id ^ ": " ^ string_of_literal lit
-        | (Some dt, Some lit) -> id ^ ": " ^ string_of_data_type dt ^ " = " ^ string_of_literal lit
-        | (None, None) -> id) id_opt_list) ^ ")"
+    let (base, ns) = dims dtype in
+    let rec size_expr (pe : ParamEnv.param_expr) =
+      let operand pe = match pe with
+        | ParamEnv.PE_Int _ | ParamEnv.PE_Id _ -> size_expr pe
+        | _ -> "(" ^ size_expr pe ^ ")"
+      in
+      match pe with
+      | ParamEnv.PE_Int v -> string_of_int v
+      | ParamEnv.PE_Id id -> id
+      | ParamEnv.PE_Add (a, b) -> operand a ^ " + " ^ operand b
+      | ParamEnv.PE_Sub (a, b) -> operand a ^ " - " ^ operand b
+      | ParamEnv.PE_Mul (a, b) -> operand a ^ " * " ^ operand b
+      | ParamEnv.PE_Div (a, b) -> operand a ^ " / " ^ operand b
+    in
+    let dim n = match n with
+      | ParamEnv.Concrete v -> "[" ^ string_of_int v ^ "]"
+      | ParamEnv.Param p -> "[" ^ p ^ "]"
+      | ParamEnv.Expr pe -> "[" ^ size_expr pe ^ "]"
+    in
+    string_of_data_type base ^ String.concat "" (List.map dim ns)
+  | `Variant (dt_opt, ctors) ->
+    let ctor {d = (id, dt_opt, val_opt); _} =
+      match dt_opt, val_opt with
+      | Some dt, _ -> id ^ "(" ^ string_of_data_type dt ^ ")"
+      | None, Some lit -> id ^ " = " ^ string_of_literal lit
+      | None, None -> id
+    in
+    let repr = match dt_opt with Some dt -> string_of_data_type dt ^ " " | None -> "" in
+    "enum " ^ repr ^ "{ " ^ String.concat ", " (List.map ctor ctors) ^ " }"
   | `Record fields ->
-      "Record (" ^ String.concat ", " (List.map (fun {d = (field_name, field_type); _} ->
-        field_name ^ ": " ^ string_of_data_type field_type) fields) ^ ")"
-  | `Tuple dt_list ->
-    (
-      match dt_list with
-      | [] -> "Void"
-      | _ ->
-        "Tuple (" ^ String.concat ", " (List.map string_of_data_type dt_list) ^ ")"
-    )
-  | `Opaque id -> "Opaque " ^ id
+    "struct { " ^ String.concat ", " (List.map (fun {d = (field_name, field_type); _} ->
+      field_name ^ " : " ^ string_of_data_type field_type) fields) ^ " }"
+  | `Tuple dt_list -> "(" ^ String.concat ", " (List.map string_of_data_type dt_list) ^ ")"
+  | `Opaque id -> id
+  | `Named (name, []) -> name
   | `Named (name, params) ->
-      let params_str = String.concat ", " (List.map (function
-        | IntParamValue v -> string_of_int v
-        | TypeParamValue dt -> string_of_data_type dt) params) in
-      "Named (" ^ name ^ ", [" ^ params_str ^ "])"
-and string_of_data_type_opt (dtype_opt : data_type option) : string =
-  match dtype_opt with
-  | Some dtype -> string_of_data_type dtype
-  | None -> "None"
+    let param = function
+      | IntParamValue v -> string_of_int v
+      | TypeParamValue dt -> string_of_data_type dt
+    in
+    name ^ "<" ^ String.concat ", " (List.map param params) ^ ">"
 
 and string_of_literal (lit : literal) : string =
+  let digits l = String.concat "" (List.rev_map string_of_digit l) in
   match lit with
-  | Binary (n, bits) -> "Binary (" ^ string_of_int n ^ ", [" ^ String.concat ";" (List.map string_of_digit bits) ^ "])"
-  | Decimal (n, digits) -> "Decimal (" ^ string_of_int n ^ ", [" ^ String.concat ";" (List.map string_of_digit digits) ^ "])"
-  | Hexadecimal (n, hexits) -> "Hexadecimal (" ^ string_of_int n ^ ", [" ^ String.concat ";" (List.map string_of_digit hexits) ^ "])"
-  | WithLength (n, v) -> "WithLength (" ^ string_of_int n ^ ", " ^ string_of_int v ^ ")"
-  | NoLength v -> "NoLength " ^ string_of_int v
+  | Binary (n, bits) -> Printf.sprintf "%d'b%s" n (digits bits)
+  | Decimal (n, ds) -> Printf.sprintf "%d'd%s" n (digits ds)
+  | Hexadecimal (n, hs) -> Printf.sprintf "%d'h%s" n (digits hs)
+  | WithLength (n, v) -> Printf.sprintf "%d'd%d" n v
+  | NoLength v -> string_of_int v
 
 let sub_ep_index (ep: message_specifier) (index: int) (id : identifier) : message_specifier =
   let is_array = String.contains ep.endpoint '[' && String.contains ep.endpoint ']'in
@@ -985,8 +918,8 @@ let rec substitute_expr_identifier (id: identifier) (value: expr_node) (idx : in
       Index (new_arr, new_idx)
   | Cast (e, dtype) ->
       Cast (subst e, dtype)
-  | Concat (exprs, is_flat) ->
-      Concat (List.map subst exprs, is_flat)
+  | Concat exprs ->
+      Concat (List.map subst exprs)
   | Assign (lv, e) ->
       let new_lv = substitute_lvalue id value idx lv in
       Assign (new_lv, subst e)
@@ -1034,11 +967,6 @@ let rec substitute_expr_identifier (id: identifier) (value: expr_node) (idx : in
       spec,
       Option.map subst e
     )
-  | SharedAssign (ident, e) ->
-    SharedAssign (
-      ident,
-      subst e
-    )
   | XOffer (arms, selector, fair) ->
     XOffer (
       List.map (fun (arm_type, e_body) ->
@@ -1067,7 +995,6 @@ let rec substitute_expr_identifier (id: identifier) (value: expr_node) (idx : in
   | Recv recv_pack ->
       let new_recv_pack = {recv_pack with recv_msg_spec = sub_ep_index recv_pack.recv_msg_spec idx id} in
       Recv new_recv_pack
-  | Sync _ -> expr.d
 
 
   in

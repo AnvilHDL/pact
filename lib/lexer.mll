@@ -100,11 +100,7 @@ rule read =
   | "!="      { EXCL_EQ }
   | "ready"   { KEYWORD_READY }
   | "probe"   { KEYWORD_PROBE }
-  | "put"     { KEYWORD_PUT }
   | "void"    { KEYWORD_VOID }
-  | "shared"  { KEYWORD_SHARED }
-  | "assigned" { KEYWORD_ASSIGNED }
-  | "by"      { KEYWORD_BY }
   | "func"    { KEYWORD_FUNCTION }
   | "in"      { KEYWORD_IN }
   | "call"    { KEYWORD_CALL }
@@ -115,7 +111,6 @@ rule read =
   | "left"    { KEYWORD_LEFT }
   | "right"   { KEYWORD_RIGHT }
   | "logic"   { KEYWORD_LOGIC }
-  | "flat"    { KEYWORD_FLAT }
   | "shl"     { SHL }
   | "shr"     { SHR }
   | "let"     { KEYWORD_LET }
@@ -132,7 +127,6 @@ rule read =
   | "protocol" { KEYWORD_PROTOCOL }
   | "match"   { KEYWORD_MATCH }
   | "dyn"     { KEYWORD_DYN }
-  | "sync"    { KEYWORD_SYNC }
   | "cycle"   { KEYWORD_CYCLE }
   | "reg"     { KEYWORD_REG }
   | "const"   { KEYWORD_CONST }

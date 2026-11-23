@@ -46,7 +46,6 @@ let describe_atomic_delay = function
   | `Choice (msg_groups, _, _) ->
     Printf.sprintf "choice among %s"
       (msg_groups |> List.map format_msg_group |> String.concat " | ")
-  | `Sync shared_ident -> Printf.sprintf "sync on %s" shared_ident
 
 let describe_branch_side (br_side_info : EventGraph.branch_side_info) =
   match br_side_info.owner_branch.branch_cond with
@@ -223,7 +222,7 @@ let collect_reg_states config g =
         )
       (* Instantaneous ops never wait, so they need no syncstate. *)
       | `Send (_, Lang.Instant) | `Recv (_, Lang.Instant) -> []
-      | `Send _ | `Recv _| `Sync _ ->
+      | `Send _ | `Recv _ ->
         let sn = EventStateFormatter.format_syncstate g.thread_id e.id in
         [("logic", sn)]
       |  `Choice (msg_list, kind, _) ->
@@ -500,16 +499,6 @@ let codegen_next config printer (graphs : EventGraph.event_graph_collection)
                   Printf.sprintf "assign %s_n = 1'b0;" sn
                 ] |> print_lines
               )
-            | `Sync s ->
-              let si = Hashtbl.find pg.shared_vars_info s in
-              let assigned_at = Option.get si.assigned_at in
-              let sn = EventStateFormatter.format_syncstate g.thread_id e.id in
-              let wn = EventStateFormatter.format_current assigned_at.graph.thread_id assigned_at.id in
-
-              [
-                Printf.sprintf "assign %s = ((%s || %s_q) && %s) %s;" cn cn' sn wn trigger;
-                Printf.sprintf "assign %s_n = (%s || %s_q) && !%s;" sn cn' sn wn
-              ] |> print_lines
           )
         | `Branch (_e, br_info) ->
           let branch_cond = match br_info.branches_val with
@@ -810,12 +799,12 @@ let codegen_actions printer (g : EventGraph.event_graph) (multi_writer : Utils.S
   let print_line ?(lvl_delta_pre = 0) ?(lvl_delta_post = 0) =
     CodegenPrinter.print_line printer ~lvl_delta_pre:lvl_delta_pre ~lvl_delta_post:lvl_delta_post in
   let open EventGraph in
-  (* True iff the action emits a line below; PutShared/Immediate* never do, and a multi-writer RegAssign is handled by codegen_reg_next_state instead. *)
+  (* True iff the action emits a line below; Immediate* never do, and a multi-writer RegAssign is handled by codegen_reg_next_state instead. *)
   let action_prints_line (a : action Lang.ast_node) =
     match a.d with
     | DebugPrint _ | DebugFinish -> true
     | RegAssign (lval_info, _) -> not (Utils.StringSet.mem lval_info.lval_range.subreg_name multi_writer)
-    | PutShared _ | ImmediateRecv _ | ImmediateSend _ -> false
+    | ImmediateRecv _ | ImmediateSend _ -> false
   in
   let print_event_actions (e : event) =
     if List.exists action_prints_line e.actions then begin
@@ -845,7 +834,6 @@ let codegen_actions printer (g : EventGraph.event_graph) (multi_writer : Utils.S
               (CodegenFormat.format_wirename w.thread_id w.id)
               |> print_line
           )
-        | PutShared _ -> ()
         | ImmediateRecv _ -> ()
         | ImmediateSend _ -> ()
       in

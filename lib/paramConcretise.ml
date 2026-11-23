@@ -22,16 +22,7 @@ and concretise_dtype_params int_env type_env (dtype : data_type) : data_type =
   match dtype with
   | `Array (v, n) ->
     let base_type = concretise_dtype_params int_env type_env v in
-    let size = match concretise int_env n with
-      | Some s -> s
-      | None ->
-          CliOutput.error "Failed to concretise array size parameter: %s"
-            (match n with
-             | ParamEnv.Concrete i -> Printf.sprintf "Concrete(%d)" i
-             | ParamEnv.Param p   -> Printf.sprintf "Param(%s)" p
-              | ParamEnv.Expr _    -> "Expr(...)");
-          failwith "Array size concretisation failed"
-    in
+    let size = Option.value (concretise int_env n) ~default:n in
     `Array (base_type, size)
   | `Named (ident, params) ->
     if params = [] then
@@ -67,7 +58,28 @@ and concretise_dtype_params int_env type_env (dtype : data_type) : data_type =
     `Tuple elems_dtypes'
   | _ -> dtype
 
-let build_param_envs param_values params =
+let string_of_param (p : param) =
+  p.param_name ^ (match p.param_ty with IntParam -> " : int" | TypeParam -> " : type")
+
+let check_param_count context params param_values =
+  let expected = List.length params
+  and actual = List.length param_values in
+  if expected <> actual then (
+    let parameter_word = if expected = 1 then "parameter" else "parameters" in
+    let declared =
+      if params = [] then Printf.sprintf "`%s` has no parameters" context
+      else Printf.sprintf "`%s` is declared with `<%s>`" context
+          (String.concat ", " (List.map string_of_param params))
+    in
+    raise (Except.TypeError [
+      Text (Printf.sprintf "`%s` takes %d %s but %d %s given"
+        context expected parameter_word actual (if actual = 1 then "was" else "were"));
+      Note declared
+    ])
+  )
+
+let build_param_envs context param_values params =
+  check_param_count context params param_values;
   let int_env = create_env ()
   and type_env = create_env () in
   let vals_s = List.to_seq param_values
@@ -80,7 +92,13 @@ let build_param_envs param_values params =
           add_value p.param_name n int_env
         | TypeParamValue t, TypeParam ->
           add_value p.param_name t type_env
-        | _ -> raise (Except.TypeError [Text ("Invalid parameter: " ^ p.param_name)])
+        | _ ->
+          let kind = match p.param_ty with IntParam -> "an integer" | TypeParam -> "a type" in
+          raise (Except.TypeError [
+            Text (Printf.sprintf "parameter `%s` of `%s` must be %s" p.param_name context kind);
+            Note (Printf.sprintf "`%s` is declared with `<%s>`" context
+              (String.concat ", " (List.map string_of_param params)))
+          ])
       );
   (int_env, type_env)
 
@@ -88,7 +106,7 @@ let concretise_proc param_values proc =
   if proc.params = [] then
     proc
   else (
-    let (int_param_env, type_param_env) = build_param_envs param_values proc.params in
+    let (int_param_env, type_param_env) = build_param_envs proc.name param_values proc.params in
     let args = List.map
       (fun ({d = a; span} : endpoint_def ast_node) ->
         let params = concretise_params int_param_env type_param_env a.channel_params in
@@ -117,12 +135,12 @@ let concretise_proc param_values proc =
     )
   )
 
-let concretise_dtype params param_values =
-  let (int_param_env, type_param_env) = build_param_envs param_values params in
+let concretise_dtype context params param_values =
+  let (int_param_env, type_param_env) = build_param_envs context param_values params in
   concretise_dtype_params int_param_env type_param_env
 
-let concretise_message params param_values (msg : Lang.message_def) =
-  let (int_param_env, type_param_env) = build_param_envs param_values params in
+let concretise_message context params param_values (msg : Lang.message_def) =
+  let (int_param_env, type_param_env) = build_param_envs context param_values params in
   let sig_types = List.map
     (fun (stype : Lang.sig_type_chan_local) ->
       {stype with dtype = concretise_dtype_params int_param_env type_param_env stype.dtype}
@@ -132,65 +150,42 @@ let concretise_message params param_values (msg : Lang.message_def) =
   {msg with sig_types}
 
 
-let concretise_array_dimm params param_values (dimm : Lang.array_dimensions) : array_dimm_concrete =
-  let (int_param_env, _) = build_param_envs param_values params in
-  let mappings = ParamEnv.map_list (fun k v ->
-    Printf.sprintf "%s : %d\n" k v
-  ) int_param_env in
-  let mappings = String.concat "" mappings in
-
+let concretise_array_dimm context params param_values (dimm : Lang.array_dimensions) : array_dimm_concrete =
+  let (int_param_env, _) = build_param_envs context param_values params in
+  let lookup id =
+    match ParamEnv.concretise_and_get int_param_env (ParamEnv.Param id) with
+    | Some v -> v
+    | None ->
+      let candidates = ParamEnv.map_list (fun k _ -> (k, "parameter")) int_param_env in
+      raise (Except.TypeError (Except.Text (Printf.sprintf "no parameter named `%s`" id)
+        :: Except.did_you_mean id candidates
+        @ [Except.Note "the size of a channel array is an integer or an integer parameter of the process"]))
+  in
   (* Evaluate a compile-time param_expr by substituting params from the environment *)
   let rec eval_param_expr (pe : ParamEnv.param_expr) : int =
     match pe with
     | ParamEnv.PE_Int n -> n
-    | ParamEnv.PE_Id  id ->
-        (match ParamEnv.concretise_and_get int_param_env (ParamEnv.Param id) with
-         | Some v -> v
-         | None   ->
-             CliOutput.error "Unknown parameter '%s' in array size expression | Current Mappings = %s" id mappings;
-             failwith ("Unknown parameter in array size expression: " ^ id))
+    | ParamEnv.PE_Id id -> lookup id
     | ParamEnv.PE_Add (e1, e2) -> eval_param_expr e1 + eval_param_expr e2
     | ParamEnv.PE_Sub (e1, e2) -> eval_param_expr e1 - eval_param_expr e2
     | ParamEnv.PE_Mul (e1, e2) -> eval_param_expr e1 * eval_param_expr e2
     | ParamEnv.PE_Div (e1, e2) ->
         let d = eval_param_expr e2 in
-        if d = 0 then failwith "Division by zero in array size expression"
+        if d = 0 then raise (Except.TypeError [Text "division by zero in the size of a channel array"])
         else eval_param_expr e1 / d
   in
-
-  let show_param n =
-    match n with
-    | ParamEnv.Concrete i -> Printf.sprintf "Concrete(%d)" i
-    | ParamEnv.Param    p -> Printf.sprintf "Param(%s)" p
-    | ParamEnv.Expr     _ -> "Expr(...)"
-  in
-
-  let get_concrete_params n =
-    match ParamEnv.get_opt n with
-    | Some v -> v
-    | None   -> failwith "Unreachable : Please report bug"
-  in
-
-  (* Unify resolution of Concrete, Param, and Expr into a Concrete result *)
   let resolve_dim n =
     match n with
-    | ParamEnv.Expr pe ->
-        ParamEnv.Concrete (eval_param_expr pe)
-    | _ ->
-        (match concretise_and_get int_param_env n with
-         | Some v -> ParamEnv.Concrete v
-         | None   ->
-             CliOutput.error "Failed to concretise array dimension parameter: %s | Current Mappings = %s"
-               (show_param n) mappings;
-             failwith "Array dimension concretisation failed")
+    | ParamEnv.Concrete v -> v
+    | ParamEnv.Param id -> lookup id
+    | ParamEnv.Expr pe -> eval_param_expr pe
   in
-
   let rec concretise_dimm dimm =
     match dimm with
     | Lang.OneDim n ->
-        Lang.OneDimmension (get_concrete_params (resolve_dim n))
+        Lang.OneDimmension (resolve_dim n)
     | Lang.MultiDim (n, rest) ->
         let rest' = concretise_dimm rest in
-        Lang.MultiDimmension (get_concrete_params (resolve_dim n), rest')
+        Lang.MultiDimmension (resolve_dim n, rest')
   in
   concretise_dimm dimm

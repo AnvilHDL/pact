@@ -80,12 +80,11 @@ let compile_units out config cunits =
         let open Except in
         match proc_file_opt with
         | None ->
-          let msg_text = Printf.sprintf "Process '%s' not found!" task.proc_name in
-          raise_compile_error None
-            [
-              Text msg_text;
-              codespan_in task.file_name task.codespan
-            ]
+          let procs = Utils.StringMap.bindings proc_map |> List.map (fun (name, _) -> (name, "process")) in
+          raise_compile_error None (
+            Text (Printf.sprintf "no process named `%s`" task.proc_name)
+            :: codespan_in task.file_name task.codespan
+            :: did_you_mean task.proc_name procs)
         | Some (proc, file_name) ->
           let cunit = let open Lang in
             (* hacky *)
@@ -96,7 +95,12 @@ let compile_units out config cunits =
             func_defs = all_func_defs;
             macro_defs = all_macro_defs} in
           let graph_collection =
-            match GraphBuildDriver.build ~all_procs:(List.map snd all_procs) config sched task.module_name task.param_values cunit
+            let build () =
+              GraphBuildDriver.build ~all_procs:(List.map snd all_procs) config sched task.module_name task.param_values cunit
+            in
+            match
+              if task.codespan = Lang.code_span_dummy then build ()
+              else Except.with_span task.codespan build
             with
             | res -> res
             | exception exc ->

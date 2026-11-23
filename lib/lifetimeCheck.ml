@@ -35,8 +35,6 @@ let check_linear lookup_message (g : event_graph) =
         | RegAssign (lv, _td) ->
           (* add_reg_ops_td ev td; *)
           reg_ops := (ev, lv.lval_range, ac_span.span)::!reg_ops
-        | PutShared (_, _, _td) ->
-          ()
         | ImmediateRecv (msg, k) ->
           add_msg msg ev ({d = {ty = Recv (msg, k); until = ev}; span = ac_span.span})
         | ImmediateSend (msg, td, k) ->
@@ -307,8 +305,6 @@ let lifetime_check ?(name = "thread") (_config : Config.compile_config) (ci : cu
         let ns = List.map (fun td -> (td, (ev, `Cycles 0))) tds in
         td_to_live_until := Utils.list_unordered_join ns !td_to_live_until
       | DebugFinish -> ()
-      | PutShared (_, si, td) ->
-        td_to_live_until := (td, (ev, si.value.glt.e))::!td_to_live_until
       | ImmediateSend (msg, td, _) ->
         let msg_d = lookup_message msg |> Option.get in
         let stype = List.hd msg_d.sig_types in
@@ -417,13 +413,6 @@ let lifetime_check ?(name = "thread") (_config : Config.compile_config) (ci : cu
           else ()
         ) tds
       | DebugFinish -> ()
-      | PutShared (_, si, td) ->
-        if lifetime_in_range g.events lookup_message {live = ev; dead = [(ev, si.value.glt.e)]} td.lt |> not then
-          raise (LifetimeCheckError [
-                  Text "Value does not live long enough in put!";
-                  Except.codespan_local a.span
-                ])
-        else ()
       | ImmediateSend (msg, td, _) ->
         check_send msg td ev ev a.span
       | ImmediateRecv _ -> ()

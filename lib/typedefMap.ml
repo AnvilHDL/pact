@@ -14,8 +14,14 @@ let of_list typedef_list =
 let data_type_name_resolve (type_defs : t) (dtype : data_type) : data_type option =
   match dtype with
   | `Named (type_name, params) -> Utils.StringMap.find_opt type_name type_defs |> Option.map (fun (x : type_def) ->
-      ParamConcretise.concretise_dtype x.params params x.body)
+      ParamConcretise.concretise_dtype type_name x.params params x.body)
   | _ -> Some dtype
+
+(* Error for a parameter or constant name that is not defined. *)
+let unknown_param (macro_defs : macro_def list) name =
+  let consts = List.map (fun (m : macro_def) -> (m.id, "constant")) macro_defs in
+  raise (TypeError (Text (Printf.sprintf "no parameter or constant named `%s`" name)
+    :: Except.did_you_mean name consts))
 
 let rec evaluate_param_expr (macro_defs : macro_def list) (expr : ParamEnv.param_expr) : int =
   match expr with
@@ -23,7 +29,7 @@ let rec evaluate_param_expr (macro_defs : macro_def list) (expr : ParamEnv.param
   | PE_Id id ->
       (match List.find_opt (fun (m: macro_def) -> m.id = id) macro_defs with
       | Some macro -> macro.value
-      | None -> raise (TypeError [Text ("Unknown parameter or macro: " ^ id)]))
+      | None -> unknown_param macro_defs id)
   | PE_Add (e1, e2) -> (evaluate_param_expr macro_defs e1) + (evaluate_param_expr macro_defs e2)
   | PE_Sub (e1, e2) -> (evaluate_param_expr macro_defs e1) - (evaluate_param_expr macro_defs e2)
   | PE_Mul (e1, e2) -> (evaluate_param_expr macro_defs e1) * (evaluate_param_expr macro_defs e2)
@@ -41,7 +47,7 @@ let rec data_type_size (type_defs : t) (macro_defs : macro_def list) (dtype : da
             | None ->
                 begin match ParamEnv.get_opt (Param param_name) with
                 | Some value -> value
-                | None -> raise (TypeError [Text ("Unknown parameter " ^ param_name)])
+                | None -> unknown_param macro_defs param_name
                 end
             end
         | ParamEnv.Expr expr -> evaluate_param_expr macro_defs expr
@@ -50,9 +56,12 @@ let rec data_type_size (type_defs : t) (macro_defs : macro_def list) (dtype : da
   | `Named (type_name, params) ->
       let type_def = match Utils.StringMap.find_opt type_name type_defs with
       | Some type_def -> type_def
-      | None -> raise (TypeError [Text ("Unknown Datatype: " ^ type_name)])
+      | None ->
+        let types = Utils.StringMap.bindings type_defs |> List.map (fun (n, _) -> (n, "type")) in
+        raise (TypeError (Text (Printf.sprintf "no type named `%s`" type_name)
+          :: Except.did_you_mean type_name types))
       in
-      ParamConcretise.concretise_dtype type_def.params params type_def.body |> data_type_size type_defs macro_defs
+      ParamConcretise.concretise_dtype type_name type_def.params params type_def.body |> data_type_size type_defs macro_defs
   | `Variant (dt,vlist) as var ->
       let mx_data_size = List.fold_left (fun m {d = (_,dt,_); _} -> max m (
         let inner_dtype_op = dt in
@@ -121,7 +130,10 @@ let data_type_index (type_defs : t) (macro_defs : macro_def list) (expr_eval : e
               | Literal n, ParamEnv.Concrete n_val ->
                   let n_int = literal_eval n in
                   if n_int >= n_val then
-                    raise (TypeError [Text ("Index out of bounds: " ^ string_of_int n_int ^ " for array of size " ^ string_of_int n_val); Except.codespan_local e.span])
+                    raise (TypeError [
+                      Text (Printf.sprintf "index %d is out of bounds" n_int);
+                      Label (None, e.span, Printf.sprintf "valid indices are 0 to %d" (n_val - 1))
+                    ])
                   else ()
               | _ -> ()
             end;
@@ -135,9 +147,15 @@ let data_type_index (type_defs : t) (macro_defs : macro_def list) (expr_eval : e
                   let st = literal_eval s in
                   let off_sz = literal_eval of_sz in
                   if st + off_sz > sz then
-                      raise (TypeError [Text ("Index out of bounds: " ^ string_of_int st ^ " + " ^ string_of_int off_sz ^ " > " ^ string_of_int sz); Except.codespan_local e.span])
+                      raise (TypeError [
+                        Text (Printf.sprintf "range `%d +: %d` is out of bounds" st off_sz);
+                        Label (None, e.span, Printf.sprintf "valid indices are 0 to %d" (sz - 1))
+                      ])
                   else if st >= sz then
-                    raise (TypeError [Text ("Index out of bounds: " ^ string_of_int st ^ " >= " ^ string_of_int sz); Except.codespan_local e.span])
+                    raise (TypeError [
+                      Text (Printf.sprintf "index %d is out of bounds" st);
+                      Label (None, e.span, Printf.sprintf "valid indices are 0 to %d" (sz - 1))
+                    ])
                   else ()
               | _ -> ()
             end;

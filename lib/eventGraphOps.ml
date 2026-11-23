@@ -38,7 +38,6 @@ let print_graph (g: event_graph) out =
       | `Send _ -> "S"
       | `Recv _ -> "R"
       | `Choice _-> "IC"
-      | `Sync s -> Printf.sprintf "S %s" s
       in
       Printf.fprintf out "> %d: seq %d %s\n" ev.id ev'.id c
     | `Branch (ev', _) -> Printf.fprintf out "> %d: branch %d\n" ev.id ev'.id
@@ -87,7 +86,6 @@ let print_dot_graph g out =
       | `Send _ -> "S"
       | `Recv _ -> "R"
       | `Choice _ -> "IC"
-      | `Sync _ -> "G"
       in
       print_edge ev' ev label
     | `Branch (_, br_info) ->
@@ -171,7 +169,6 @@ let print_graph_with_session_types g out =
       | `Send _ -> "S"
       | `Recv _ -> "R"
       | `Choice _ -> "IC"
-      | `Sync _ -> "G"
       in
       print_edge ev' ev label
     | `Branch (_, br_info) ->
@@ -216,7 +213,6 @@ let string_of_actions action =
   | DebugPrint _ -> "DebugPrint"
   | DebugFinish -> "DebugFinish"
   | RegAssign _ -> "RegAssign"
-  | PutShared _ -> "PutShared"
   | ImmediateRecv _ -> "ImmediateRecv"
   | ImmediateSend _ -> "ImmediateSend"
 

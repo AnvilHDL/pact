@@ -39,11 +39,11 @@ let rec abs (funcs : func_def list) (e : expr_node) : session_type =
                 { trigger = AtomDelay 0; continuation = Some (abs else_e) } ]
   in
   match e.d with
-  | Literal _ | Identifier _ | Read _ | Ready _ | Probe _ | Sync _ | Debug _ -> StySkip
-  | Tuple es | List es | Concat (es, _) -> all es
+  | Literal _ | Identifier _ | Read _ | Ready _ | Probe _ | Debug _ -> StySkip
+  | Tuple es | List es | Concat es -> all es
   | Binop (_, a, `Single b) -> all [ a; b ]
   | Binop (_, a, `List bs) -> all (a :: bs)
-  | Unop (_, a) | Cast (a, _) | Indirect (a, _) | SharedAssign (_, a) | Let (_, _, a) -> abs a
+  | Unop (_, a) | Cast (a, _) | Indirect (a, _) | Let (_, _, a) -> abs a
   | Index (a, Single i) -> all [ a; i ]
   | Index (a, Range (i, n)) -> all [ a; i; n ]
   | Construct (_, v) -> all (Option.to_list v)

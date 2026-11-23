@@ -11,6 +11,7 @@ module Typing = struct
   
   type 'a binding  = {
     binding_val : 'a;
+    binding_def_span: Lang.code_span;
     mutable binding_used : bool; (** if the binding has been used (to enforce relevance) *)
   }
 
@@ -23,7 +24,6 @@ module Typing = struct
   type build_context = {
     cg_lt_ctx : lowering_data context;  (* To Do : We need to seperate codegen and lifetime contexts, but would cause aggressive changes as it flows down*)
     current : event;
-    shared_vars_info : (identifier, shared_var_info) Hashtbl.t;
     rec_var_map : (identifier*int) list; (* map from recursive variable to event id of the root of the recursion *)
     lt_check_phase : bool;
   }
@@ -116,24 +116,14 @@ module Typing = struct
     let live_event = event_create g (`Seq (current, `Send (msg, kind))) in
     {ld = {w = None; lt = {live = live_event; dead = [(live_event, `Eternal)]}; reg_borrows = []; dtype = unit_dtype}}
 
-  let sync_event_data g ident gtd current =
-    let event_synced = event_create g (`Seq (current, `Sync ident)) in
-    let dpat = gtd.glt.e in
-    (
-      match dpat with
-      | `Cycles _ -> ()
-      | _ -> raise (Except.UnimplementedError [Text "Non-static lifetime for shared data is unsupported!"])
-    );
-    {ld = {w = gtd.w; lt = {live = event_synced; dead = [(event_synced, dpat)]}; reg_borrows = []; dtype = gtd.gdtype}}
-
   let recv_msg_data g (w : wire option) (msg : message_specifier) (msg_def : message_def) (kind : handshake_kind) (current : event) =
     let event_received = event_create g (`Seq (current, `Recv (msg, kind))) in
     let stype = List.hd msg_def.sig_types in
     let e = delay_pat_globalise msg.endpoint stype.lifetime.e in
     {ld = {w; lt = {live = event_received; dead = [(event_received, e)]}; reg_borrows = []; dtype = stype.dtype}}
 
-  let context_add (ctx : lowering_data context) (v : identifier) (d : lowering_data) : lowering_data context =
-    Utils.StringMap.add v {binding_val = d; binding_used = false} ctx
+  let context_add (ctx : lowering_data context) (v : identifier) (d : lowering_data) (s : Lang.code_span) : lowering_data context =
+    Utils.StringMap.add v {binding_val = d; binding_used = false; binding_def_span = s} ctx
   let context_empty = Utils.StringMap.empty
   let context_lookup (ctx : lowering_data context) (v : identifier) = Utils.StringMap.find_opt v ctx
   (* checks if lt lives at least as long as required *)
@@ -143,17 +133,16 @@ module Typing = struct
 
   module BuildContext = struct
     type t = build_context
-    let create_empty g si lt_check_phase: t = {
+    let create_empty g lt_check_phase: t = {
       cg_lt_ctx = context_empty;
       current = event_create g (`Root None);
-      shared_vars_info = si;
       rec_var_map = [];
       lt_check_phase;
     }
     let clear_bindings (ctx : t) : t =
       {ctx with cg_lt_ctx = context_empty}
-    let add_binding (ctx : t) (v : identifier) (d : lowering_data) : t =
-      {ctx with cg_lt_ctx = context_add ctx.cg_lt_ctx v d}
+    let add_binding (ctx : t) (v : identifier) (d : lowering_data) (s : Lang.code_span) : t =
+      {ctx with cg_lt_ctx = context_add ctx.cg_lt_ctx v d s}
     let wait g (ctx : t) (other : event) : t =
       if ctx.current.is_recurse || other.is_recurse then
         raise (Except.TypeError [(Text "[wait] Non terminating program detected : Please Check"); (Except.codespan_local g.thread_codespan)])

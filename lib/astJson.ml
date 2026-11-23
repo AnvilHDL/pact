@@ -62,7 +62,6 @@ type scope = {
   regs : reg_def ast_node SM.t;
   endpoints : endpoint SM.t;
   pool_insts : pool_inst ast_node SM.t;
-  shared : Lang.code_span SM.t;
   bindings : (Lang.code_span * data_type option) SM.t;
       (** [let], [try], offer-arm and function-argument bindings *)
   recursions : Lang.code_span SM.t; (** [rec X { ... }] blocks *)
@@ -88,7 +87,6 @@ let global_scope session_at (cunits : compilation_unit list) : scope =
     regs = SM.empty;
     endpoints = SM.empty;
     pool_insts = SM.empty;
-    shared = SM.empty;
     bindings = SM.empty;
     recursions = SM.empty;
     session_at;
@@ -280,14 +278,6 @@ let rec array_index_concrete (i : array_index_concrete) : json =
   | IndexMultiDimSingle (n, sub) ->
     kind "array_index_concrete" [("type", str "multi_single"); ("index", int n); ("sub", array_index_concrete sub)]
 
-let delay_pat (d : delay_pat) : json =
-  kind "delay_pat" (
-    match d with
-    | `Cycles n -> [("type", str "cycles"); ("value", int n)]
-    | `Message_with_offset (ms, o, plus) ->
-      [("type", str "message"); ("value", message_specifier ms); ("offset", int (if plus then o else -o))]
-    | `Eternal -> [("type", str "eternal")])
-
 let delay_pat_chan_local (d : delay_pat_chan_local) : json =
   kind "delay_pat_chan_local" (
     match d with
@@ -474,7 +464,7 @@ and expr sc (e : expr_node) : Lang.code_span list * json =
       | None ->
         (match SM.find_opt id sc.macros with
          | Some m -> [m.span]
-         | None -> SM.find_opt id sc.shared |> Option.to_list)
+         | None -> [])
     in
     (defs, ex "identifier" [("id", str id)])
   | Call (f, args) ->
@@ -512,7 +502,6 @@ and expr sc (e : expr_node) : Lang.code_span list * json =
     let ty = match e.d with Join _ -> "join" | _ -> "wait" in
     ([], ex ty [("lhs", x a); ("rhs", expr_node sc' b)])
   | Cycle n -> ([], ex "cycle" [("cycles", int n)])
-  | Sync id -> (SM.find_opt id sc.shared |> Option.to_list, ex "sync" [("id", str id)])
   | IfExpr (c, t, f, fair) -> ([], ex "if_expr" [("cond", x c); ("then", x t); ("else", x f); ("fair", bool fair)])
   | TryRecv (id, rp, t, f) ->
     let sc' = bind sc id e.span (message_dtype sc rp.recv_msg_spec) in
@@ -547,7 +536,7 @@ and expr sc (e : expr_node) : Lang.code_span list * json =
   | Index (a, idx) -> ([], ex "index" [("expr", x a); ("index", index sc idx)])
   | Indirect (a, field) ->
     (fst (field_defs sc (expr_dtype sc a) field), ex "indirect" [("expr", x a); ("field", str field)])
-  | Concat (es, flat) -> ([], ex "concat" [("elements", list x es); ("flat", bool flat)])
+  | Concat es -> ([], ex "concat" [("elements", list x es)])
   | Cast (a, dt) -> (type_defs_of sc dt, ex "cast" [("expr", x a); ("data_type", data_type dt)])
   | Ready ms -> (message_defs sc ms, ex "ready" [("msg_spec", message_specifier ms)])
   | Probe ms -> (message_defs sc ms, ex "probe" [("msg_spec", message_specifier ms)])
@@ -575,7 +564,6 @@ and expr sc (e : expr_node) : Lang.code_span list * json =
   | Debug DebugFinish -> ([], ex "debug" [("op", kind "debug_op" [("type", str "debug_finish")])])
   | Send sp -> ([], ex "send" [("send_pack", send_pack sc sp)])
   | Recv rp -> ([], ex "recv" [("recv_pack", recv_pack sc rp)])
-  | SharedAssign (id, v) -> (SM.find_opt id sc.shared |> Option.to_list, ex "shared_assign" [("id", str id); ("expr", x v)])
   | List es -> ([], ex "list" [("elements", list x es)])
   | Recursion (id, body) ->
     let sc' = { sc with recursions = SM.add id e.span sc.recursions } in
@@ -754,7 +742,7 @@ let pool_def sc refs (n : interface_pool_def ast_node) =
     ("members", list member p.interface_members);
   ])
 
-(** The scope inside a process: registers, endpoints (including interface ones), pools and shared values. *)
+(** The scope inside a process: registers, endpoints (including interface ones) and pools. *)
 let proc_scope sc (p : proc_def) : scope =
   let interface_endpoints = List.concat_map (fun (i : identifier ast_node) ->
     match SM.find_opt i.d sc.interfaces with
@@ -770,7 +758,6 @@ let proc_scope sc (p : proc_def) : scope =
       regs = List.fold_left (fun m (r : reg_def ast_node) -> SM.add r.d.name r m) SM.empty body.regs;
       endpoints = add_channel_defs body.channels endpoints;
       pool_insts = List.fold_left (fun m (pi : pool_inst ast_node) -> SM.add pi.d.p_id pi m) SM.empty body.pool_insts;
-      shared = List.fold_left (fun m (v : shared_var_def ast_node) -> SM.add v.d.ident v.span m) SM.empty body.shared_vars;
     }
 
 let spawn_def sc (sp : spawn_def ast_node) =
@@ -804,11 +791,6 @@ let proc_body sc (body : proc_def_body_maybe_extern) =
       ("regs", list (fun (r : reg_def ast_node) ->
          node ~defs:(type_defs_of sc r.d.d_type) r.span (kind "reg_def" [
            ("name", str r.d.name); ("data_type", data_type r.d.d_type); ("init", opt str r.d.init)])) b.regs);
-      ("shared_vars", list (fun (v : shared_var_def ast_node) ->
-         node v.span (kind "shared_var_def" [
-           ("ident", str v.d.ident);
-           ("assigning_thread", int v.d.assigning_thread);
-           ("shared_lifetime", kind "sig_lifetime" [("ending", delay_pat v.d.shared_lifetime.e)])])) b.shared_vars);
       ("threads", list (fun ((e, rst) : expr_node * message_specifier option) ->
          kind "thread" [("expr", expr_node sc e); ("span", code_span e.span); ("rst", opt message_specifier rst)])
          b.threads);

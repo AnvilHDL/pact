@@ -45,7 +45,7 @@ let gather_ports_from_endpoint ?(resolve = default_resolver) (channel_classes : 
     | None -> raise (Except.CodegenError [Text ("Channel class " ^ endpoint.channel_class ^ " not found for endpoint " ^ endpoint.name)])
    in
   let gen_endpoint_ports = fun (msg : message_def) ->
-    let msg = ParamConcretise.concretise_message cc.params endpoint.channel_params msg in
+    let msg = ParamConcretise.concretise_message cc.name cc.params endpoint.channel_params msg in
     let folder_inner = fun fmt msg_dir (n, port_list) (stype : sig_type_chan_local) ->
       if stype.dtype = Lang.unit_dtype then (n, port_list)
       else
