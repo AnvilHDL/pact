@@ -59,22 +59,12 @@ let rec parse_recursive ?recover cunits parsed_files (config : Config.compile_co
             let lexbuf = Lexing.from_string (Bytes.to_string (in_data.buffer)) in
             lexbuf.Lexing.lex_curr_p <- {lexbuf.Lexing.lex_curr_p with Lexing.pos_fname = filename};
             ignore (ParserHelper.take_session_refs ());
-            try Parser.cunit Lexer.read lexbuf
-            with
-              | Lexer.SyntaxError msg ->
-                let open Except in
-                [
-                  (Text ("Syntax error: " ^ msg));
-                  (Codespan (Some filename, {st = Lexing.lexeme_start_p lexbuf; ed = Lexing.lexeme_end_p lexbuf}))
-                ] |> raise_compile_error (Some filename)
-              (* Errors raised by grammar actions keep their own message. *)
-              | Except.TypeError msg -> raise_compile_error (Some filename) msg
-              | _ ->
-                let open Except in
-                [
-                  (Text "Syntax error");
-                  (Codespan (Some filename, {st = Lexing.lexeme_start_p lexbuf; ed = Lexing.lexeme_end_p lexbuf}))
-                ] |> raise_compile_error (Some filename)
+            match ParserDriver.parse lexbuf with
+            | Ok cunit -> cunit
+            | Error msg -> raise_compile_error (Some filename) msg
+            | exception Lexer.SyntaxError msg -> raise_compile_error (Some filename) msg
+            (* Errors raised by grammar actions keep their own message. *)
+            | exception Except.TypeError msg -> raise_compile_error (Some filename) msg
           )
       with
         | Sys_error msg ->
