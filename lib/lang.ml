@@ -73,9 +73,6 @@ type sig_lifetime = { e: delay_pat; }
 (** Same as {!sig_lifetime} but local to a channel. *)
 type sig_lifetime_chan_local = { e: delay_pat_chan_local; }
 
-let string_of_lifetime (lt : sig_lifetime) : string =
-  Printf.sprintf "%s" (string_of_delay_pat lt.e)
-
 let sig_lifetime_this_cycle_chan_local : sig_lifetime_chan_local =
   { e = `Cycles 1 }
 

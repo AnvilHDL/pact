@@ -28,6 +28,9 @@ let subreg_ranges_possibly_intersect r1 r2 =
 
 let print_graph (g: event_graph) out =
   List.iter (fun ev ->
+    (match ev.origin with
+     | Some o -> Printf.fprintf out "> %d is the %s on line %d\n" ev.id o.what o.where.st.pos_lnum
+     | None -> ());
     let rec src_string src =
       (
     match src with
@@ -207,6 +210,55 @@ let find_last_event g =
     fun e ->
       e.is_loop_terminal
   ) g.events
+
+let msg_op_phrase op (m : Lang.message_specifier) (kind : Lang.handshake_kind) =
+  let prefix = match kind with Lang.Instant -> "i" | Lang.Blocking -> "" in
+  Printf.sprintf "`%s%s %s.%s`" prefix op m.endpoint m.msg
+
+let cycles_phrase n = if n = 1 then "1 cycle" else Printf.sprintf "%d cycles" n
+
+let rec describe_event (ev : event) =
+  match ev.origin with
+  | Some o -> Printf.sprintf "the %s on line %d" o.what o.where.st.pos_lnum
+  | None -> describe_source ev.source
+
+and describe_source (src : event_source) =
+  match src with
+  | `Root None -> "the start of the loop iteration"
+  | `Root (Some _) -> "the start of a branch"
+  | `Branch _ | `SelectJoin _ -> "the end of a branch"
+  | `Select _ -> "the start of an `offer` branch"
+  | `Recurse (src', _) -> describe_source src'
+  | `Seq (ev', `Cycles 0) -> describe_event ev'
+  | `Seq (ev', `Cycles n) -> Printf.sprintf "%s after %s" (cycles_phrase n) (describe_event ev')
+  | `Seq (_, `Send (m, k)) -> "the " ^ msg_op_phrase "send" m k
+  | `Seq (_, `Recv (m, k)) -> "the " ^ msg_op_phrase "recv" m k
+  | `Seq (_, `Choice _) -> "the choice of an `offer` branch"
+  | `Later (e1, e2) ->
+    let rec leaves (e : event) =
+      match e.origin, e.source with
+      | None, `Later (e1, e2) -> leaves e1 @ leaves e2
+      | _ -> [e]
+    in
+    let names = leaves e1 @ leaves e2
+      |> List.sort_uniq (fun (a : event) (b : event) -> compare a.id b.id)
+      |> List.map describe_event
+    in
+    match List.rev names with
+    | [] -> "an event"
+    | [n] -> n
+    | [b; a] -> Printf.sprintf "both %s and %s" a b
+    | last :: rest -> Printf.sprintf "all of %s and %s" (String.concat ", " (List.rev rest)) last
+
+let describe_pat_after (pat : Lang.delay_pat) at =
+  match pat with
+  | `Eternal -> "forever"
+  | `Cycles 0 -> at
+  | `Cycles n -> Printf.sprintf "%s after %s" (cycles_phrase n) at
+  | `Message_with_offset (m, o, plus) ->
+    let next = Printf.sprintf "the next `%s.%s` after %s" m.endpoint m.msg at in
+    if o = 0 then next
+    else Printf.sprintf "%s %s %s" (cycles_phrase o) (if plus then "after" else "before") next
 
 let string_of_actions action = 
   match action with

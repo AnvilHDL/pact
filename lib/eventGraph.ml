@@ -106,6 +106,12 @@ after a certain event is reached.
 *)
 and event_pat = (event * Lang.delay_pat) list
 
+(** The source construct whose completion reaches an event, e.g. a [recv]. *)
+and event_origin = {
+  what : string; (** a noun phrase without an article, e.g. "`recv ep.req`" *)
+  where : Lang.code_span;
+}
+
 (** An event. *)
 and event = {
   id : int; (** an integral identifier of the event, unique within the event graph *)
@@ -121,6 +127,7 @@ and event = {
   preds : Utils.int_set; (** set of predecessors, used for fast reachability query. Only used during the graph building process *)
   mutable removed : bool; (** is this event removed? (used in optimisation) *)
   mutable session_type : Lang.session_type Lang.ast_node option; (** session type at this event *)
+  mutable origin : event_origin option; (** what reaches this event in the source, for error messages *)
 }
 
 and branch_cond =

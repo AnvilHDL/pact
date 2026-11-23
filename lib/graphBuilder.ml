@@ -12,6 +12,18 @@ let unwrap_or_err err_msg err_span opt =
   | Some d -> d
   | None -> raise (event_graph_error_default err_msg err_span)
 
+(* Records what reaches [ev] in the source, unless it is already known. *)
+let set_origin (ev : event) what span =
+  if Option.is_none ev.origin then ev.origin <- Some {what; where = span}
+
+(* Warning for reading part of [reg] at a position known only at run time. *)
+let dynamic_index_warning reg span =
+  Except.warn [
+    Text (Printf.sprintf "`%s` is read at a position known only at run time" reg);
+    Label (None, span, "the index is not a constant");
+    Note (Printf.sprintf "the compiler cannot tell which part of `%s` is read, so all of `%s` counts as in use while the value is needed" reg reg)
+  ]
+
 let register_names (graph : event_graph) =
   Utils.StringMap.bindings graph.regs |> List.map (fun (name, _) -> (name, "register"))
 
@@ -459,6 +471,12 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     graph.wires <- wires;
     not_w
   in
+  (* Arms are lowered as instantaneous, so messages name the kind written. *)
+  let offer_kw, offer_kind = match e.d with
+    | XOffer (arms, _, _) -> ("`xoffer`", offer_construct_kind arms)
+    | Offer arms | OfferMatch (arms, _) -> ("`offer`", offer_construct_kind arms)
+    | _ -> ("`offer`", Blocking)
+  in
   let lower_offer_atom_from_root ctx_root ctx_bindings atom =
     match atom with
     | OfferSend send_pack ->
@@ -469,6 +487,8 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         let err_string = DTypeCheck.fmt_send send_pack.send_msg_spec in
         check_dtype err_string (Some msg_dtype) td_data.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
         let ntd = Typing.send_msg_data graph send_pack.send_msg_spec send_pack.send_handshake ctx_root.current in
+        set_origin ntd.ld.lt.live
+          (msg_op_phrase "send" send_pack.send_msg_spec offer_kind ^ " in the " ^ offer_kw) send_pack.send_msg_span;
         ctx_root.current.sustained_actions <-
           ({until = ntd.ld.lt.live; ty = EventGraph.Send (send_pack.send_msg_spec, td_data.ld, send_pack.send_handshake)} |> tag_with_span e.span)::ctx_root.current.sustained_actions;
         (ctx_bindings, ntd.ld.lt.live, None)
@@ -478,6 +498,8 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         let wires, w = WireCollection.add_msg_port graph.thread_id ci.typedefs ci.macro_defs recv_pack.recv_msg_spec 0 msg graph.wires in
         graph.wires <- wires;
         let ntd = Typing.recv_msg_data graph w recv_pack.recv_msg_spec msg recv_pack.recv_handshake ctx_root.current in
+        set_origin ntd.ld.lt.live
+          (msg_op_phrase "recv" recv_pack.recv_msg_spec offer_kind ^ " in the " ^ offer_kw) recv_pack.recv_msg_span;
         ctx_root.current.sustained_actions <-
           ({until = ntd.ld.lt.live; ty = EventGraph.Recv (recv_pack.recv_msg_spec, recv_pack.recv_handshake)} |> tag_with_span e.span)::ctx_root.current.sustained_actions;
         (BuildContext.add_binding ctx_bindings id ntd.ld recv_pack.recv_msg_span, ntd.ld.lt.live,
@@ -603,7 +625,9 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     let err_string = DTypeCheck.fmt_assign lval in
     check_dtype err_string (Some lvi.lval_dtype) td.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
     ctx.current.actions <- (RegAssign (lvi, td.ld) |> tag_with_span e.span)::ctx.current.actions;
-    Typing.cycles_data graph 1 ctx.current
+    let data = Typing.cycles_data graph 1 ctx.current in
+    set_origin data.ld.lt.live (Printf.sprintf "assignment to `%s`" (string_of_lvalue lval)) e.span;
+    data
   | Call (id, arg_list) ->
       let func = match List.find_opt (fun (f: Lang.func_def) -> f.name = id) ci.func_defs with
         | Some f -> f
@@ -683,9 +707,8 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     graph.wires <- wires';
     Typing.derived_data (Some w) td.ld
   | Tuple [] -> Typing.const_data graph None (unit_dtype) ctx.current
-  | Let (_idents, _, e) ->
-
-    raise (Except.TypeError [Text "Let expressions cannot be unused!"; Except.codespan_local e.span])
+  | Let _ ->
+    raise (Except.TypeError (GraphAnalysis.unused_let_message e.span))
   | Join (e1, e2) ->
     (
       match e1.d with
@@ -714,8 +737,10 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
           (* no need to wait if the value is current *)
           if td1.ld.lt.live.id <> ctx.current.id && not binding.binding_used then (
             Except.warn [
-              Text (Printf.sprintf "Value bound to %s is potentially not awaited" ident);
-              Except.codespan_local e1.span
+              Text (Printf.sprintf "the value bound to `%s` may never be waited for" ident);
+              Label (None, e1.span, "this value takes time to compute");
+              Note "after `;` the code continues without waiting for the value, so a path that does not use it can end before the value is ready";
+              Help "use `>>` instead of `;` to wait for the value, or use it on every path"
             ]
           );
           td
@@ -772,7 +797,10 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     else WireCollection.add_msg_ack_port graph.thread_id ci.typedefs msg_spec graph.wires in
     graph.wires <- wires;
     Typing.immediate_data graph (Some msg_ack_port) `Logic ctx.current
-  | Cycle n -> Typing.cycles_data graph n ctx.current
+  | Cycle n ->
+    let data = Typing.cycles_data graph n ctx.current in
+    set_origin data.ld.lt.live (Printf.sprintf "`cycle %d`" n) e.span;
+    data
   (* Fairness only shapes the inferred type; the hardware is the same. *)
   | IfExpr (e1, e2, e3, if_fair) ->
     let td1 = construct_graphIR graph ci ctx e1 in
@@ -800,6 +828,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     BuildContext.branch_merge ctx' [ctx_true; ctx_false];
 
     let ctx_br = BuildContext.branch graph ctx' branch_info in
+    set_origin ctx_br.current "end of the `if`" e.span;
     br_side_true.branch_event <- Some ctx_br.current;
     br_side_false.branch_event <- Some ctx_br.current;
     let lt = {live = ctx_br.current; (* branch event is reached when either split event is reached *)
@@ -855,6 +884,8 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     } in
 
     let (br_side_true, ctx_true) = BuildContext.branch_side graph ctx branch_info 0 in
+    set_origin ctx_true.current
+      (msg_op_phrase "send" send_pack.send_msg_spec send_pack.send_handshake ^ " in the `try`") e.span;
     let td1 = construct_graphIR graph ci ctx_true e1 in
     let (br_side_false, ctx_false) = BuildContext.branch_side graph ctx branch_info 1 in
     let td2 = construct_graphIR graph ci ctx_false e2 in
@@ -867,6 +898,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     ctx_true.current.actions <- (ImmediateSend (send_pack.send_msg_spec, td_send_data.ld, send_pack.send_handshake) |> tag_with_span e.span)::ctx_true.current.actions;
 
     let ctx_br = BuildContext.branch graph ctx branch_info in
+    set_origin ctx_br.current "end of the `try`" e.span;
     br_side_true.branch_event <- Some ctx_br.current;
     br_side_false.branch_event <- Some ctx_br.current;
     let lt = {live = ctx_br.current; (* branch event is reached when either split event is reached *)
@@ -907,6 +939,8 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     } in
 
     let (br_side_true, ctx_true_no_binding) = BuildContext.branch_side graph ctx branch_info 0 in
+    set_origin ctx_true_no_binding.current
+      (msg_op_phrase "recv" recv_pack.recv_msg_spec recv_pack.recv_handshake ^ " in the `try`") e.span;
 
     (* message *)
     let msg = message_of graph ci recv_pack.recv_msg_spec e.span in
@@ -933,6 +967,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     ctx_true.current.actions <- (ImmediateRecv (recv_pack.recv_msg_spec, recv_pack.recv_handshake) |> tag_with_span e.span)::ctx_true.current.actions;
 
     let ctx_br = BuildContext.branch graph ctx branch_info in
+    set_origin ctx_br.current "end of the `try`" e.span;
     br_side_true.branch_event <- Some ctx_br.current;
     br_side_false.branch_event <- Some ctx_br.current;
     let lt = {live = ctx_br.current; (* branch event is reached when either split event is reached *)
@@ -1000,6 +1035,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
 
         BuildContext.branch_merge ctx' @@ ctx_default::(List.map (fun (ctx, _, _) -> ctx) branches);
         let ctx_br = BuildContext.branch graph ctx' branch_info in
+        set_origin ctx_br.current "end of the `match`" e.span;
         List.iter
           (fun (_, br_side, _) ->
             br_side.branch_event <- Some ctx_br.current
@@ -1074,13 +1110,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
             inner_dtype idx |> (function Some x -> x | None -> bad_index ci inner_dtype idx e.span) in
           let total_offset_le = MaybeConst.add (binop_td_const e.span Add) (_binop_td_td e.span Add) offset_le inner_le_nd in
           let off_i = MaybeConst.map_off total_offset_le in
-          let (off, le') = if off_i < 0 then (
-            Except.warn [
-              Text (Printf.sprintf "The offset is not a constant value for %s, borrowing full range" reg_ident);
-              Except.codespan_local e.span
-            ];
-            (0, len)
-          ) else (off_i, len) in
+          let (off, le') = if off_i < 0 then (dynamic_index_warning reg_ident e.span; (0, len)) else (off_i, len) in
           let (wire', w') = WireCollection.add_slice graph.thread_id w (MaybeConst.map (fun td -> unwrap_or_err "Invalid indexing in lvalue" e.span td.ld.w) total_offset_le) le' graph.wires in
           graph.wires <- wire';
           let new_td = match total_offset_le with
@@ -1097,13 +1127,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
           (* total offset = inner offset + field offset *)
           let total_offset_le = MaybeConst.add_const field_offset_le (binop_td_const e.span Add) inner_le_nd in
           let off_i = MaybeConst.map_off total_offset_le in
-          let (off, le') = if off_i < 0 then (
-            Except.warn [
-              Text (Printf.sprintf "The offset is not a constant value for indirection %s, borrowing full range" field_id);
-              Except.codespan_local e.span
-            ];
-            (0, len)
-          ) else (off_i, len) in
+          let (off, le') = if off_i < 0 then (dynamic_index_warning reg_ident e.span; (0, len)) else (off_i, len) in
           let (wi', new_w) = WireCollection.add_slice graph.thread_id w (MaybeConst.map (fun td -> unwrap_or_err "Invalid indexing in indirection" e.span td.ld.w) total_offset_le) le' graph.wires in
           graph.wires <- wi';
           let new_td = match total_offset_le with
@@ -1145,6 +1169,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     let err_string = DTypeCheck.fmt_send send_pack.send_msg_spec in
     check_dtype err_string (Some msg_dtype) td.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
     let ntd = Typing.send_msg_data graph send_pack.send_msg_spec send_pack.send_handshake ctx.current in
+    set_origin ntd.ld.lt.live (msg_op_phrase "send" send_pack.send_msg_spec send_pack.send_handshake) e.span;
     ctx.current.sustained_actions <-
       ({
         until = ntd.ld.lt.live;
@@ -1174,6 +1199,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       List.map (fun (offer_arm, _) -> offer_msg_group_of_arm e.span offer_arm) offer_arms
     in
     let cond_td = Typing.offer_condition graph ctx offer_msg_groups (offer_construct_kind offer_arms) in
+    set_origin cond_td.ld.lt.live offer_kw e.span;
     let ctx_after_choice = BuildContext.wait graph ctx cond_td.ld.lt.live in
     (* The retry re-enters the choice itself, not anything before it. *)
     let ctx_after_choice = match retry_var with
@@ -1223,7 +1249,9 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
               join_nodes = List.map (fun td -> td.ld.lt.live) arm_tds;
               join_tag = Option.map (fun _ -> offer_match_tag ()) match_cases;
             } in
-            Typing.event_create graph (`SelectJoin join_info)
+            let join = Typing.event_create graph (`SelectJoin join_info) in
+            set_origin join "end of the `offer`" e.span;
+            join
       in
       let merged_dead = List.fold_left Utils.list_unordered_join
         cond_td.ld.lt.dead (List.map (fun td -> td.ld.lt.dead) arm_tds) in
@@ -1285,6 +1313,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     do_sanity_check_offer (List.flatten non_wildcard_msg_defs) e.span;
 
     let cond_td = Typing.offer_condition ~fair:xoffer_fair graph ctx offer_msg_groups (offer_construct_kind offer_arms) in
+    set_origin cond_td.ld.lt.live offer_kw e.span;
     let ctx = BuildContext.wait graph ctx cond_td.ld.lt.live in
     (* The retry re-enters the choice itself, not anything before it. *)
     let ctx = match retry_var with
@@ -1428,6 +1457,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     BuildContext.branch_merge ctx branch_ctxs;
     
     let ctx_br = BuildContext.branch graph ctx branch_info in
+    set_origin ctx_br.current "end of the `xoffer`" e.span;
     List.iter (fun br_side -> br_side.branch_event <- Some ctx_br.current) branch_sides;
     
     (* Merge lifetimes and borrows from all branches *)
@@ -1477,6 +1507,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     let (wires', w) = WireCollection.add_msg_port graph.thread_id ci.typedefs ci.macro_defs recv_pack.recv_msg_spec 0 msg graph.wires in
     graph.wires <- wires';
     let ntd = Typing.recv_msg_data graph w recv_pack.recv_msg_spec msg recv_pack.recv_handshake ctx.current in
+    set_origin ntd.ld.lt.live (msg_op_phrase "recv" recv_pack.recv_msg_spec recv_pack.recv_handshake) e.span;
     ctx.current.sustained_actions <-
       ({until = ntd.ld.lt.live; ty = Recv (recv_pack.recv_msg_spec, recv_pack.recv_handshake)} |> tag_with_span e.span)::ctx.current.sustained_actions;
     ntd

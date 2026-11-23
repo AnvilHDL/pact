@@ -22,6 +22,18 @@ val string_of_actions : EventGraph.action -> string
 
 val sub_reg_range : Lang.identifier -> int -> int -> EventGraph.subreg_range
 
+(** A message operation in source syntax, e.g. "`send ep.req`", or "`irecv ep.req`" when instantaneous. *)
+val msg_op_phrase : string -> Lang.message_specifier -> Lang.handshake_kind -> string
+
+(** "1 cycle", "3 cycles". *)
+val cycles_phrase : int -> string
+
+(** A phrase naming the moment an event is reached, e.g. "the `recv ep.req` on line 9". *)
+val describe_event : EventGraph.event -> string
+
+(** When a delay pattern ends after the moment named [at], e.g. "1 cycle after [at]", or "forever". *)
+val describe_pat_after : Lang.delay_pat -> string -> string
+
 
 val print_graph_with_session_types : EventGraph.event_graph -> out_channel ->unit
 

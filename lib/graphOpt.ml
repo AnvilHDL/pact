@@ -170,7 +170,7 @@ module CombSimplPass = struct
     let add_event source =
       let new_ev = {actions = []; sustained_actions = []; source; id = graph.last_event_id + 1;
         is_recurse = false; is_loop_terminal = false;
-        outs = []; graph; preds = Utils.IntSet.empty; removed = false; session_type = None} in
+        outs = []; graph; preds = Utils.IntSet.empty; removed = false; session_type = None; origin = None} in
       graph.last_event_id <- new_ev.id;
       graph.events <- new_ev::graph.events;
       Dynarray.add_last event_ufs new_ev.id;
@@ -635,6 +635,7 @@ module CombSimplPass = struct
           ev_f.sustained_actions <- Utils.list_unordered_join ev_f.sustained_actions sustained_actions;
           ev_f.is_recurse <- ev_f.is_recurse || ev.is_recurse; (* maintain terminal event *)
           ev_f.is_loop_terminal <- ev_f.is_loop_terminal || ev.is_loop_terminal;
+          if Option.is_none ev_f.origin then ev_f.origin <- ev.origin
         )
       in
       List.iter2 (fun e_new e_old -> assert to_keep.(e_old.id); merge_event e_old.id e_new) events_to_keep events_to_keep_old; (* merge events to keep first *)
