@@ -73,16 +73,37 @@ let add_offer_else (arms : (offer_arm_type * expr_node) list)
 
 let warn_deprecated_wildcard_arm (span : code_span) =
   Except.warn [
-    Text "The '#' wildcard arm is deprecated; use an 'else { ... }' block instead.";
-    Except.codespan_local span
+    Text "the `#` offer arm is deprecated";
+    Label (None, span, "this arm runs when no other arm can");
+    Help "write it as an `else { ... }` block after the closing `}` of the offer"
   ]
-
 
 (* A try decides within the cycle, so it takes only isend and irecv. *)
 let reject_blocking_try (kw : string) (span : code_span) =
   raise (Except.TypeError [
-    Except.Text (Printf.sprintf "'try %s' is not allowed; use 'try i%s', since a try decides in the current cycle" kw kw);
-    Except.codespan_local span])
+    Text (Printf.sprintf "`try %s` is not allowed" kw);
+    Label (None, span, Printf.sprintf "`%s` can wait for many cycles" kw);
+    Note "a `try` decides in the cycle it starts whether the message goes through, so it takes only `isend` and `irecv`";
+    Help (Printf.sprintf "write `try i%s`, which completes in this cycle or takes the `else` branch" kw)])
+
+(* The order of an [xoffer] selector, by name. *)
+let xoffer_order (name : string) (selector : string) (span : code_span) =
+  match name with
+  | "rotate" -> OrderRotate
+  | "tree" -> OrderTree
+  | _ ->
+    raise (Except.TypeError [
+      Text (Printf.sprintf "unknown `xoffer` order `%s`" name);
+      Label (None, span, "expected `rotate` or `tree`");
+      Note "`rotate` tries the arms in turn, starting from the one the selector names; `tree` picks among them like a binary-tree round-robin arbiter";
+      Help (Printf.sprintf "write `xoffer rotate %s { ... }` or `xoffer tree %s { ... }`, or leave the order out to rotate" selector selector)])
+
+(* A case of an offer match that names neither messages nor [_]. *)
+let bad_offer_match_case (id : string) (span : code_span) =
+  raise (Except.TypeError [
+    Text (Printf.sprintf "`%s` is not a valid offer match case" id);
+    Label (None, span, "expected a message, a set of messages, or `_`");
+    Help "name the arms taken, e.g. `ep.req => ...` or `{ep.req, ep.ack} => ...`, or write `_ => ...` for every other combination"])
 
 (* Spans of names in session types, collected while parsing a unit. *)
 let session_refs : session_ref list ref = ref []

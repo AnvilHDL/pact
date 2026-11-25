@@ -1,6 +1,8 @@
-error: 'isend' on a_ri.req needs a valid/ack message, but req is declared valid/ready (<<)
+error: `isend a_ri.req` needs a valid/ack message, but `req` is declared valid/ready
   --> should_fail/isend-on-ready-msg.anvil:12:12
    |
 12 |     loop { isend a_ri.req(2'd1) >> cycle 1 }
-   |            ^^^^^^^^^^^^^^^^^^^^
+   |            ^^^^^^^^^^^^^^^^^^^^ `isend` raises valid unconditionally, which fits only a valid/ack message
+   = note: `req` is declared valid/ready with `<<` in its channel class
+   = help: remove `<<` from `req` so its handshake is chosen from how it is used, or use `send`, which works with either handshake
 

@@ -4,6 +4,16 @@ open Except
 let lookup_interface (interfaces : session_def ast_node list) (intf : identifier) : session_def ast_node option =
     List.find_opt (fun (s:session_def ast_node) -> s.d.name = intf) interfaces
 
+(** The interface named [intf], used at [span]. *)
+let find_interface (interfaces : session_def ast_node list) (intf : identifier) span =
+  match lookup_interface interfaces intf with
+  | Some s -> s
+  | None ->
+    let names = List.map (fun (sd : session_def ast_node) -> (sd.d.name, "interface")) interfaces in
+    raise (Except.TypeError (
+      [Text (Printf.sprintf "no interface named `%s`" intf); Except.codespan_local span]
+      @ Except.did_you_mean intf names))
+
 
 let rec highest_level_endpoint (session_type : session_type) : identifier list =
     
@@ -40,69 +50,60 @@ let rec highest_level_endpoint (session_type : session_type) : identifier list =
     | _ -> []
     
 
- let lookup_channel_inst_from_pools (p : pool_inst) (p_defs : (interface_pool_def ast_node) list) (default_span : code_span) =
-  let pool_def_opt = List.find_opt (fun (pd : interface_pool_def ast_node) -> pd.d.pool_id = p.p_ty) p_defs in
-  match pool_def_opt with
-  | Some pool_def ->
-      pool_def.d.pool_channels
+(* Error for a pool type that is not defined. *)
+let no_pool_error name (p_defs : interface_pool_def ast_node list) span =
+  let pools = List.map (fun (pd : interface_pool_def ast_node) -> (pd.d.pool_id, "pool")) p_defs in
+  raise (Except.TypeError (
+    [Text (Printf.sprintf "no pool named `%s`" name); Except.codespan_local span]
+    @ Except.did_you_mean name pools))
+
+(* Error for [p.m] where pool instance [p] has no member [m]. *)
+let no_member_error (ip : ifc_instantiation) (pool_def : interface_pool_def ast_node) span =
+  let members = List.map (fun (m : interface_mem_def ast_node) -> (m.d.inf_mem_id, "member"))
+    pool_def.d.interface_members in
+  raise (Except.TypeError (
+    [Text (Printf.sprintf "pool instance `%s` has no member named `%s`" ip.pid ip.pifc_id);
+     Except.codespan_local span;
+     Note (Printf.sprintf "`%s` is a `%s` pool" ip.pid pool_def.d.pool_id)]
+    @ Except.did_you_mean ip.pifc_id members))
+
+let lookup_pool_inst_from_pools (id : identifier) (p_defs : (interface_pool_def ast_node) list) (default_span : code_span) =
+  match List.find_opt (fun (pd : interface_pool_def ast_node) -> pd.d.pool_id = id) p_defs with
+  | Some pool_def -> pool_def
+  | None -> no_pool_error id p_defs default_span
+
+let lookup_channel_inst_from_pools (p : pool_inst) (p_defs : (interface_pool_def ast_node) list) (default_span : code_span) =
+  (lookup_pool_inst_from_pools p.p_ty p_defs default_span).d.pool_channels
+
+let lookup_pool_ty_from_id (id : identifier) (p_defs : (pool_inst ast_node) list) (default_span : code_span) =
+  match List.find_opt (fun (pi : pool_inst ast_node) -> pi.d.p_id = id) p_defs with
+  | Some pool_inst -> pool_inst.d.p_ty
   | None ->
-    raise (Except.TypeError [Text ("Undefined interface pool " ^ p.p_id); Except.codespan_local default_span])  
+    let insts = List.map (fun (pi : pool_inst ast_node) -> (pi.d.p_id, "pool instance")) p_defs in
+    raise (Except.TypeError (
+      [Text (Printf.sprintf "no pool instance named `%s`" id);
+       Except.codespan_local default_span;
+       Note "a process creates a pool instance with `pool p : <pool name>;`"]
+      @ Except.did_you_mean id insts))
 
-
-  let lookup_pool_inst_from_pools (id : identifier) (p_defs : (interface_pool_def ast_node) list) (default_span : code_span) =
-    let pool_def_opt = List.find_opt (fun (pd : interface_pool_def ast_node) -> pd.d.pool_id = id) p_defs in
-    match pool_def_opt with
-    | Some pool_def ->
-        pool_def
-    | None ->
-      raise (Except.TypeError [Text ("Undefined interface pool " ^ id); Except.codespan_local default_span])
-
-
-  let lookup_pool_ty_from_id (id : identifier) (p_defs : (pool_inst ast_node) list) (default_span : code_span) =
-    let pool_inst_opt = List.find_opt (fun (pi : pool_inst ast_node) -> pi.d.p_id = id) p_defs in
-    match pool_inst_opt with
-    | Some pool_inst ->
-        pool_inst.d.p_ty
-    | None ->
-      raise (Except.TypeError [Text ("Undefined interface pool instance " ^ id); Except.codespan_local default_span])
-
-
-  
-  let get_params_from_interface_params (ip : ifc_instantiation) (p_defs : (interface_pool_def ast_node) list) (ifc_list : (pool_inst ast_node) list) (default_span : code_span) =
-    let pi = lookup_pool_ty_from_id ip.pid ifc_list default_span in
-    let pool_def = lookup_pool_inst_from_pools pi p_defs default_span in
-    let interface_opt = List.find_opt (fun p -> p.d.inf_mem_id = ip.pifc_id) pool_def.d.interface_members in
-    match interface_opt with
-    | Some interface_member ->
-      (
-        match interface_member.d.interface_class_id, interface_member.d.member_proc with
-        | Some intf_id, _ | None, Some intf_id ->
-          List.map (fun param -> Lang.SingleEp param) intf_id.params
-        | None, None ->
-          raise (Except.TypeError [Text ("Currently only interface instantiation is supported in pool members, but got none for " ^ ip.pifc_id ^ " in pool " ^ ip.pid); Except.codespan_local default_span])
-      )
-    | None ->
-      raise (Except.TypeError [Text ("Undefined interface member " ^ ip.pifc_id ^ " in pool " ^ ip.pid); Except.codespan_local default_span])
-    
-  let lookup_session_types_from_pool_inst (id : identifier) (p_defs : (interface_pool_def ast_node) list) (s_defs : (session_def ast_node)list) (default_span : code_span) =
-    let pool_def = lookup_pool_inst_from_pools id p_defs default_span in
-
-    let session_defs = List.map (fun im ->
-      match im.d.interface_class_id with
-      | Some intf_id ->
-        (
-          let session_opt = lookup_interface s_defs intf_id.id in
-          match session_opt with
-          | Some session -> (session.d.body, intf_id.id)
-          | None ->
-            raise (Except.TypeError [Text ("Undefined Session type " ^ intf_id.id ^ " in pool member " ^ im.d.inf_mem_id); Except.codespan_local default_span])
-        )
-      | None ->
-        raise (Except.TypeError [Text ("Currently only interface instantiation is supported in pool members, but got none for " ^ im.d.inf_mem_id ^ " in pool " ^ id);
-          Except.codespan_local default_span])
-
-    ) pool_def.d.interface_members in
-    session_defs
+(* The endpoints that [spawn proc[p.m]] passes to the process. *)
+let get_params_from_interface_params (ip : ifc_instantiation) (p_defs : (interface_pool_def ast_node) list) (ifc_list : (pool_inst ast_node) list) (default_span : code_span) =
+  let pi = lookup_pool_ty_from_id ip.pid ifc_list default_span in
+  let pool_def = lookup_pool_inst_from_pools pi p_defs default_span in
+  match List.find_opt (fun p -> p.d.inf_mem_id = ip.pifc_id) pool_def.d.interface_members with
+  | Some interface_member ->
+    (match interface_member.d.interface_class_id, interface_member.d.member_proc with
+     | Some intf_id, _ | None, Some intf_id ->
+       List.map (fun param -> Lang.SingleEp param) intf_id.params
+     | None, None ->
+       raise (Except.TypeError [
+         Text (Printf.sprintf "pool member `%s` names no endpoints to spawn a process on" ip.pifc_id);
+         Except.codespan_local default_span;
+         Note (Printf.sprintf "`%s` is given a session type directly; a member written `%s : intfc(a, b)` or `%s : proc p(a, b)` names its endpoints"
+           ip.pifc_id ip.pifc_id ip.pifc_id);
+         Help (Printf.sprintf "declare an interface with this session type and write `%s : <interface>(<endpoints>)` in the pool" ip.pifc_id)])
+    )
+  | None -> no_member_error ip pool_def default_span
 
 
 (* === Quantifier Expansion Functions === *)
@@ -487,14 +488,25 @@ let expand_session_type_quantifiers (sty : Lang.session_type) : Lang.session_typ
 let map_member_endpoints (member : interface_mem_def ast_node) (inst : interface_instantiation)
     (param_names : identifier list) (pool_channels : channel_def ast_node list) : identifier Utils.string_map =
   let actual_endpoints = inst.params in
-  if List.length param_names <> List.length actual_endpoints then
+  let endpoints n = if n = 1 then "1 endpoint" else Printf.sprintf "%d endpoints" n in
+  let given = List.length actual_endpoints in
+  if List.length param_names <> given then
     raise (Except.TypeError [
-      Text (Printf.sprintf "Interface instantiation parameter mismatch: interface '%s' expects %d parameters but got %d arguments"
-        inst.id
-        (List.length param_names)
-        (List.length actual_endpoints));
-      Except.codespan_local member.span
+      Text (Printf.sprintf "`%s` takes %s but %d %s given"
+        inst.id (endpoints (List.length param_names)) given (if given = 1 then "was" else "were"));
+      Except.codespan_local member.span;
+      Note (Printf.sprintf "`%s` is declared with `(%s)`" inst.id (String.concat ", " param_names))
     ]);
+  let pool_endpoints = List.concat_map (fun (chan : channel_def ast_node) ->
+    [chan.d.endpoint_left; chan.d.endpoint_right]) pool_channels in
+  List.iter (fun ep ->
+    if not (List.mem ep pool_endpoints) then
+      raise (Except.TypeError (
+        [Text (Printf.sprintf "no endpoint named `%s` in this pool" ep);
+         Except.codespan_local member.span;
+         Note "the endpoints of a pool are the channels declared before `;`, e.g. `a -- b : ch;`"]
+        @ Except.did_you_mean ep (List.map (fun e -> (e, "endpoint")) pool_endpoints)))
+  ) actual_endpoints;
   let actual_endpoints_set = Utils.StringSet.of_list actual_endpoints in
   let relevant_unification_map = List.fold_left (fun map (chan : Lang.channel_def ast_node) ->
     let left_used = Utils.StringSet.mem chan.d.endpoint_left actual_endpoints_set in
@@ -529,9 +541,8 @@ let build_endpoint_mapping
   | None -> Utils.StringMap.empty
 
 let preprocess_pool_for_compatibility ?(override = fun _ -> None)
-    ?(proc_member = fun name span ->
-        raise (Except.TypeError [Text ("Process member " ^ name ^ " needs its process to infer a type");
-                                 Except.codespan_local span]))
+    ?(proc_member = fun name _ ->
+        raise (Except.internal_error ("no process given to infer the type of pool member " ^ name)))
     (pool_def : interface_pool_def ast_node)
     (session_defs : session_def ast_node list)
     : ((session_type ast_node) * identifier) list =
@@ -559,25 +570,15 @@ let preprocess_pool_for_compatibility ?(override = fun _ -> None)
     | None ->
         (match intf_member.d.interface_class_id with
         | Some intf_inst ->
-            let interface_opt = lookup_interface session_defs intf_inst.id in
-            (match interface_opt with
-            | Some interface_def ->
-                let endpoint_mapping = build_endpoint_mapping intf_member pool_channels session_defs in
-                
-                let session_ty =
-                  Option.value ~default:interface_def.d.body.d (override intf_member.d.inf_mem_id) in
-                
-
-                let preprocessed_sty = preprocess_session_type endpoint_mapping session_ty in
-                
-                Some ({d = preprocessed_sty; span = intf_member.span}, intf_member.d.inf_mem_id)
-            | None ->
-                raise (Except.TypeError [Text ("Undefined Session type " ^ intf_inst.id ^ " in pool member " ^ intf_member.d.inf_mem_id);
-                  Except.codespan_local intf_member.span])
-                )
+            let interface_def = find_interface session_defs intf_inst.id intf_member.span in
+            let endpoint_mapping = build_endpoint_mapping intf_member pool_channels session_defs in
+            let session_ty =
+              Option.value ~default:interface_def.d.body.d (override intf_member.d.inf_mem_id) in
+            let preprocessed_sty = preprocess_session_type endpoint_mapping session_ty in
+            Some ({d = preprocessed_sty; span = intf_member.span}, intf_member.d.inf_mem_id)
         | None ->
-            raise (Except.TypeError [Text ("Neither interface definition nor instantiation found for pool member " ^ intf_member.d.inf_mem_id);
-              Except.codespan_local intf_member.span])
+            (* The grammar gives every member a type, an interface or a process. *)
+            raise (Except.internal_error ("pool member " ^ intf_member.d.inf_mem_id ^ " has no type"))
         )
   ) pool_def.d.interface_members
 
@@ -598,10 +599,10 @@ let resolve_member_spawns (cunits : compilation_unit list) =
                          pool_def.d.interface_members with
                  | Some { d = { member_proc = Some inst; _ }; _ } -> sp.d.proc <- inst.id
                  | Some _ ->
-                     raise (Except.TypeError [Text ("spawn " ^ ip.pid ^ "." ^ ip.pifc_id
-                       ^ " needs a process member; write spawn <process>[" ^ ip.pid ^ "." ^ ip.pifc_id ^ "] for an interface member");
-                       Except.codespan_local sp.span])
-                 | None ->
-                     raise (Except.TypeError [Text ("Undefined interface member " ^ ip.pifc_id ^ " in pool " ^ ip.pid);
-                       Except.codespan_local sp.span]))
+                     raise (Except.TypeError [
+                       Text (Printf.sprintf "`spawn %s.%s` needs a process member" ip.pid ip.pifc_id);
+                       Except.codespan_local sp.span;
+                       Note (Printf.sprintf "`%s` has an interface but no process; a process member is written `%s : proc p(...)`" ip.pifc_id ip.pifc_id);
+                       Help (Printf.sprintf "name the process to spawn: `spawn <process>[%s.%s]`" ip.pid ip.pifc_id)])
+                 | None -> no_member_error ip pool_def sp.span)
             | _ -> ()) body.spawns) c.procs) cunits

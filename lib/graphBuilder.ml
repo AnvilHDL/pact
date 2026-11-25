@@ -24,6 +24,43 @@ let dynamic_index_warning reg span =
     Note (Printf.sprintf "the compiler cannot tell which part of `%s` is read, so all of `%s` counts as in use while the value is needed" reg reg)
   ]
 
+(* Waits for [e1] before [e2], which never runs if [e1] always ends in [recurse]. *)
+let wait_for graph (ctx : build_context) (td1 : node_data) (e1 : expr_node) (e2 : expr_node) =
+  let rec first_step (e : expr_node) = match e.d with Wait (e', _) -> first_step e' | _ -> e in
+  let rec last_step (e : expr_node) = match e.d with Wait (_, e') -> last_step e' | _ -> e in
+  if td1.ld.lt.live.is_recurse then begin
+    let open Except in
+    (* A [loop] body is followed by an implicit [recurse] with no span. *)
+    raise (TypeError (
+      if e2.span = code_span_dummy then [
+        Text "the loop body never finishes, so the loop never starts again";
+        Label (None, (last_step e1).span, "this always ends in a `recurse`, so it never finishes");
+        Note "a `loop` starts again only when its body finishes";
+        Help "give this a path that finishes without `recurse`, or remove the `rec` block and let the loop repeat its body"
+      ] else [
+        Text "code after `>>` is never reached";
+        Label (None, e1.span, "this always ends in a `recurse`, so it never finishes");
+        Label (None, (first_step e2).span, "so this never runs");
+        Help "move this code to where it should run, or give the code before it a path that finishes without `recurse`"
+      ]))
+  end;
+  BuildContext.wait graph ctx td1.ld.lt.live (first_step e2).span
+
+(* Each pass through [rec id] must take a cycle before [recurse id] at [current]. *)
+let check_recursion_delay graph id entry_id (current : event) span =
+  match Typing.lookup_event graph entry_id with
+  | None -> ()
+  | Some entry ->
+    let module IntTbl = Hashtbl.Make (Int) in
+    let dists = GraphAnalysis.event_min_distance_with_later graph.events entry entry in
+    if IntTbl.find_opt dists current.id = Some 0 then
+      raise (Except.TypeError [
+        Text (Printf.sprintf "`rec %s` can repeat in 0 cycles" id);
+        Label (None, span, Printf.sprintf "this `recurse %s` can run in the same cycle `rec %s` starts" id id);
+        Note (Printf.sprintf "each pass through `rec %s` must take at least one cycle" id);
+        Help (Printf.sprintf "add a delay such as `cycle 1` before `recurse %s`; `send` and `recv` can complete in the cycle they start, so they do not guarantee one" id)
+      ])
+
 let register_names (graph : event_graph) =
   Utils.StringMap.bindings graph.regs |> List.map (fun (name, _) -> (name, "register"))
 
@@ -196,18 +233,6 @@ let check_direction (graph : event_graph) (ci : cunit_info) (msg_spec : message_
       @ other_help))
   )
 
-let do_sanity_check_offer (msg_list : (message_specifier * message_def) list) (span : code_span)  =
-
-List.iter (fun ((msg_spec : message_specifier), message_def) ->
-  (* Only an explicit override can conflict here. *)
-  if message_def.dir == Out && message_def.handshake_mode = Some ValidAck then
-    raise (Except.TypeError [Text ("In exclusive offer: Outbound message " ^ msg_spec.msg ^ " must use ready/valid handshake");
-      Except.codespan_local span])
-  else if message_def.dir == Inp && message_def.handshake_mode = Some ValidReady then
-    raise (Except.TypeError [Text ("In exclusive offer: Inbound message " ^ msg_spec.msg ^ " must use valid/ack handshake");
-      Except.codespan_local span])
-  ) msg_list
-
 (* Offer arms never wait themselves: a blocking offer is
    mu X . offer(instantaneous arms) else { cycle 1 >> X }, and the choice's own
    wait realises that retry. *)
@@ -253,16 +278,30 @@ let ends_in_recursion (td : node_data) =
   td.ld.lt.live.is_recurse
   || (match td.ld.lt.live.source with `Recurse _ -> true | _ -> false)
 
-(* The handshake kind of each non-wildcard atom in an offer arm. *)
-let offer_arm_kinds (arm : offer_arm_type) : handshake_kind list =
+(* Each non-wildcard atom of an offer arm: the operation as written, the
+   message's span and the handshake kind. *)
+let offer_arm_atoms (arm : offer_arm_type) =
   let of_atom = function
-    | OfferSend sp -> [sp.send_handshake]
-    | OfferRecv (_, rp) -> [rp.recv_handshake]
+    | OfferSend sp ->
+      [(msg_op_phrase "send" sp.send_msg_spec sp.send_handshake, sp.send_msg_span, sp.send_handshake)]
+    | OfferRecv (_, rp) ->
+      [(msg_op_phrase "recv" rp.recv_msg_spec rp.recv_handshake, rp.recv_msg_span, rp.recv_handshake)]
     | OfferWildcard -> []
   in
   match arm with
   | OfferAtom atom -> of_atom atom
   | OfferConjunction atoms -> List.concat_map of_atom atoms
+
+let offer_arm_kinds (arm : offer_arm_type) : handshake_kind list =
+  List.map (fun (_, _, kind) -> kind) (offer_arm_atoms arm)
+
+(* The body of the [else] branch (or [#] arm) of an offer. *)
+let offer_else_body (arms : (offer_arm_type * expr_node) list) =
+  List.find_map (function (OfferAtom OfferWildcard, body) -> Some body | _ -> None) arms
+
+(* The span of [kw] written at the start of [span]. *)
+let keyword_span (span : code_span) kw =
+  {span with ed = {span.st with pos_cnum = span.st.pos_cnum + String.length kw}}
 
 (* The handshake kind of a construct: [Instant] if any branch is instantaneous
    (mixing is rejected separately), else [Blocking]. *)
@@ -272,23 +311,41 @@ let offer_construct_kind (arms : (offer_arm_type * 'a) list) : handshake_kind =
 
 (* Blocking and instantaneous branches may not be mixed, and a blocking
    construct may not have an else branch. *)
-let check_offer_arm_kinds (construct : string)
-    (arms : (offer_arm_type * 'a) list) (has_else : bool) (span : code_span) =
-  let kinds = List.concat_map (fun (arm, _) -> offer_arm_kinds arm) arms in
-  let has_blocking = List.mem Blocking kinds
-  and has_instant = List.mem Instant kinds in
-  if has_blocking && has_instant then
+let check_offer_arm_kinds (construct : string) (arms : (offer_arm_type * expr_node) list) =
+  let atoms = List.concat_map (fun (arm, _) -> offer_arm_atoms arm) arms in
+  let first kind = List.find_opt (fun (_, _, k) -> k = kind) atoms in
+  match first Blocking, first Instant, offer_else_body arms with
+  | Some (blocking, b_span, _), Some (instant, i_span, _), _ ->
+    let labels = List.sort (fun (s1, _) (s2, _) -> compare s1.st.pos_cnum s2.st.pos_cnum)
+      [(b_span, blocking ^ " can wait for many cycles"); (i_span, instant ^ " completes in the cycle it starts or not at all")] in
+    raise (Except.TypeError (
+      Except.Text (Printf.sprintf "an `%s` cannot mix blocking and instantaneous arms" construct)
+      :: List.map (fun (span, text) -> Except.Label (None, span, text)) labels
+      @ [Note (Printf.sprintf "an `%s` with `send`/`recv` arms waits until one of them can go through; with `isend`/`irecv` arms it decides in the cycle it starts" construct);
+         Help "use `send`/`recv` in every arm, or `isend`/`irecv` in every arm"]))
+  | Some (blocking, b_span, _), None, Some body ->
     raise (Except.TypeError [
-      Text (Printf.sprintf
-        "In %s: blocking (send/recv) and instantaneous (isend/irecv) branches cannot be mixed"
-        construct);
-      Except.codespan_local span]);
-  if has_blocking && has_else then
+      Text (Printf.sprintf "a blocking `%s` cannot have an `else` branch" construct);
+      Label (None, b_span, Printf.sprintf "%s makes this `%s` wait until an arm can go through" blocking construct);
+      Label (None, body.span, "so this branch would never run");
+      Help (Printf.sprintf "remove the `else` branch, or use `isend`/`irecv` arms so the `%s` decides in the cycle it starts" construct)])
+  | _ -> ()
+
+(* In an xoffer only the chosen arm raises its handshake signal: valid for a
+   send, which needs a ready port, and ack for a receive. *)
+let check_xoffer_handshake (m : message_specifier) (def : message_def) phrase span =
+  let conflict = match def.dir, def.handshake_mode with
+    | Out, Some ValidAck -> Some ("valid/ready", "valid/ack", ">>")
+    | Inp, Some ValidReady -> Some ("valid/ack", "valid/ready", "<<")
+    | _ -> None
+  in
+  Option.iter (fun (needed, declared, annotation) ->
     raise (Except.TypeError [
-      Text (Printf.sprintf
-        "In %s: a blocking (send/recv) construct cannot have an else branch"
-        construct);
-      Except.codespan_local span])
+      Text (Printf.sprintf "%s in an `xoffer` needs a %s message, but `%s` is declared %s" phrase needed m.msg declared);
+      Label (None, span, "an `xoffer` raises the handshake signal only for the arm it picks");
+      Note (Printf.sprintf "`%s` is declared %s with `%s` in its channel class" m.msg declared annotation);
+      Help (Printf.sprintf "remove `%s` from `%s` so its handshake is chosen from how it is used" annotation m.msg)
+    ])) conflict
 
 
 
@@ -407,19 +464,18 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     | OfferRecv (_, recv_pack) -> recv_pack.recv_msg_spec
     | OfferWildcard -> wildcard_msg_spec
   in
-  let offer_atoms_of_arm span = function
+  let offer_atoms_of_arm = function
     | OfferAtom OfferWildcard -> []
     | OfferAtom atom -> [atom]
     | OfferConjunction atoms ->
-        if atoms = [] then
-          raise (event_graph_error_default "Conjunctive offer arm must contain at least one action" span);
-        if List.exists is_wildcard_atom atoms then
-          raise (event_graph_error_default "Wildcard is not allowed inside a conjunctive offer arm" span);
+        (* The grammar gives conjunctions at least one atom and no wildcard. *)
+        if atoms = [] || List.exists is_wildcard_atom atoms then
+          raise (Except.internal_error "malformed conjunctive offer arm");
         atoms
   in
-  let offer_msg_group_of_arm span arm =
+  let offer_msg_group_of_arm arm =
     if is_wildcard_arm arm then [wildcard_msg_spec]
-    else List.map offer_msg_spec_of_atom (offer_atoms_of_arm span arm)
+    else List.map offer_msg_spec_of_atom (offer_atoms_of_arm arm)
   in
   let lookup_offer_msg_defs msg_group =
     List.map (fun msg_spec ->
@@ -505,14 +561,14 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         (BuildContext.add_binding ctx_bindings id ntd.ld recv_pack.recv_msg_span, ntd.ld.lt.live,
          Some (id, ntd.ld, recv_pack.recv_msg_span))
     | OfferWildcard ->
-        raise (event_graph_error_default "Wildcard offer arm cannot be lowered as a message action" e.span)
+        raise (Except.internal_error "a wildcard offer arm lowered as a message action")
   in
   let later_events = function
-    | [] -> raise (event_graph_error_default "Offer arm must contain at least one action" e.span)
+    | [] -> raise (Except.internal_error "an offer arm with no action")
     | hd :: tl ->
         List.fold_left (fun acc ev ->
           if acc.is_recurse || ev.is_recurse then
-            raise (Except.TypeError [Except.Text "Recursive types not supported in conjunctive offer action completion"; Except.codespan_local e.span]);
+            raise (Except.internal_error "a message in a conjunctive offer arm never completes");
           Typing.event_create graph (`Later (acc, ev))
         ) hd tl
   in
@@ -520,16 +576,30 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
   let lower_offer_match ctx (offer_td : node_data) (join : event)
       (arm_groups : message_specifier list list) cases =
     (match check_offer_match_cases arm_groups cases with
-     | Some err -> raise (Except.TypeError [Except.Text err; Except.codespan_local e.span])
+     | Some (err, case) ->
+       let label = match case with
+         | Some (text, (body : expr_node)) -> Except.Label (None, body.span, text)
+         | None -> Except.Label (None, keyword_span e.span "offer", "this offer can take any combination of its arms")
+       in
+       let arms = List.map (fun g -> "`" ^ string_of_offer_case g ^ "`") arm_groups in
+       let both = match arm_groups with
+         | [g1; g2] -> Printf.sprintf ", so `%s` is the case where both are taken" (string_of_offer_case (g1 @ g2))
+         | g1 :: g2 :: _ -> Printf.sprintf ", so `%s` is the case where only the first two are taken" (string_of_offer_case (g1 @ g2))
+         | _ -> ""
+       in
+       raise (Except.TypeError [
+         Text err; label;
+         Note (Printf.sprintf "the arms of this offer are %s; a case runs when exactly the arms it names are taken%s"
+           (Utils.join_and arms) both);
+         Help "give each combination of arms taken its own case, or write `_ => ...` once for every combination not listed"])
      | None -> ());
     let n = List.length arm_groups in
     let tag = match join.source with
       | `SelectJoin { join_tag = Some tag; _ } -> tag
-      | _ -> raise (Except.TypeError [Except.Text "An offer match needs at least one arm that completes";
-                                      Except.codespan_local e.span]) in
+      | _ -> raise (Except.internal_error "an offer match whose arms never complete") in
     let wires, w_sel = WireCollection.add_offer_selected graph.thread_id tag n graph.wires in
     graph.wires <- wires;
-    let ctx_join = BuildContext.wait graph ctx offer_td.ld.lt.live in
+    let ctx_join = BuildContext.wait graph ctx offer_td.ld.lt.live e.span in
     let mask taken =
       List.fold_left (fun (acc, bit) group ->
         ((if List.for_all (fun m -> List.mem m taken) group then acc lor bit else acc), bit lsl 1))
@@ -563,17 +633,19 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     BuildContext.branch_merge ctx_join (List.map (fun (c, _, _) -> c) branches);
     let ctx_br = BuildContext.branch graph ctx_join branch_info in
     List.iter (fun (_, br_side, _) -> br_side.branch_event <- Some ctx_br.current) branches;
-    let completing = List.filter (fun (_, _, td) -> not (ends_in_recursion td)) branches in
     let dead = List.fold_left (fun l (_, _, td) -> Utils.list_unordered_join l td.ld.lt.dead)
       offer_td.ld.lt.dead branches in
     let borrows = List.fold_left (fun l (_, _, td) -> Utils.list_unordered_join l td.ld.reg_borrows)
       offer_td.ld.reg_borrows branches in
     let lt = {live = ctx_br.current; dead} in
-    if List.for_all (fun (_, _, td) -> Option.is_none td.ld.w) completing then
-      {ld = {w = None; lt; reg_borrows = borrows; dtype = unit_dtype}}
-    else
-      raise (Except.TypeError [Except.Text "Offer match cases cannot return values";
-                               Except.codespan_local e.span])
+    match List.find_opt (fun (_, (_, _, td)) -> not (ends_in_recursion td) && Option.is_some td.ld.w)
+            (List.combine ordered branches) with
+    | None -> {ld = {w = None; lt; reg_borrows = borrows; dtype = unit_dtype}}
+    | Some ((_, body), _) ->
+      raise (Except.TypeError [
+        Text "the cases of an offer match cannot give a value";
+        Label (None, body.span, "this case gives a value");
+        Help "store the value in a register inside the case (`set r := ...`) and read `*r` after the offer"])
   in
   let lower_offer_arm_from_root ctx_root arm_expr arm =
     match arm with
@@ -584,7 +656,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
             let ctx_acc, completion_ev, recv_binding =
               lower_offer_atom_from_root ctx_root ctx_acc (instant_offer_atom atom) in
             (ctx_acc, completion_ev :: evs, (match recv_binding with Some b -> b :: recv_bindings | None -> recv_bindings))
-          ) (ctx_root, [], []) (offer_atoms_of_arm e.span arm)
+          ) (ctx_root, [], []) (offer_atoms_of_arm arm)
         in
         let completion_event = later_events (List.rev completion_events) in
         let ctx_with_completion_bindings =
@@ -607,7 +679,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       (match ctx_val, macro_val with
         | Some _, Some _ ->
           raise (event_graph_error_default ("Conflicting Identifier " ^ ident ^ " declarations found") e.span)
-        | Some binding, None -> Typing.use_binding binding |> Typing.sync_data  graph ctx.current
+        | Some binding, None -> Typing.sync_data graph ctx.current (Typing.use_binding binding) e.span
         | None, Some value ->
           (* sized like the same integer written inline *)
           let sz = Utils.int_log2 (value + 1) in
@@ -758,26 +830,26 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let in
         check_dtype err_string dtype td1.ld.dtype e1.span ci.weak_typecasts ci.typedefs ci.macro_defs;
-        let ctx' = BuildContext.wait graph ctx td1.ld.lt.live in
+        let ctx' = wait_for graph ctx td1 e1 e2 in
         construct_graphIR graph ci ctx' e2
       | Let ([], dtype, inner_e) ->
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let in
         check_dtype err_string dtype td1.ld.dtype e1.span ci.weak_typecasts ci.typedefs ci.macro_defs;
-        let ctx' = BuildContext.wait graph ctx td1.ld.lt.live in
+        let ctx' = wait_for graph ctx td1 e1 e2 in
         construct_graphIR graph ci ctx' e2
       | Let ([ident], dtype, inner_e) ->
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let_binding ident in
         check_dtype err_string dtype td1.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
         (* add the binding to the context *)
-        let ctx' = BuildContext.wait graph ctx td1.ld.lt.live in
+        let ctx' = wait_for graph ctx td1 e1 e2 in
         let ctx' = BuildContext.add_binding ctx' ident td1.ld e1.span in
         construct_graphIR graph ci ctx' e2
       | Let _ -> raise (event_graph_error_default "Discarding expression results!" e.span)
       | _ ->
         let td1 = construct_graphIR graph ci ctx e1 in
-        let ctx' = BuildContext.wait graph ctx td1.ld.lt.live in
+        let ctx' = wait_for graph ctx td1 e1 e2 in
         construct_graphIR graph ci ctx' e2
     )
   | Ready msg_spec ->
@@ -806,7 +878,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     let td1 = construct_graphIR graph ci ctx e1 in
     (* TODO: type checking *)
     let w1 = unwrap_or_err "Invalid condition" e1.span td1.ld.w in
-    let ctx' = BuildContext.wait graph ctx td1.ld.lt.live in
+    let ctx' = BuildContext.wait graph ctx td1.ld.lt.live e.span in
     let branch_info = {
       branch_cond_v = td1.ld;
       branch_cond = TrueFalse;
@@ -987,7 +1059,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
   | Match (match_v, match_arms) ->
     let td_v = construct_graphIR graph ci ctx match_v in
     let w_v = unwrap_or_err "Invalid match expression" match_v.span td_v.ld.w in
-    let ctx' = BuildContext.wait graph ctx td_v.ld.lt.live in
+    let ctx' = BuildContext.wait graph ctx td_v.ld.lt.live e.span in
     let branch_info = {
       branch_cond_v = td_v.ld;
       branch_cond = MatchCases [];
@@ -1182,11 +1254,14 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       | Offer arms -> (arms, None)
       | _ -> assert false
     in
-    if Option.is_some match_cases && List.exists (fun (arm, _) -> is_wildcard_arm arm) offer_arms then
-      raise (Except.TypeError [Except.Text "An offer with a match cannot have an else arm";
-                               Except.codespan_local e.span]);
-    check_offer_arm_kinds "offer" offer_arms
-      (List.exists (fun (arm, _) -> is_wildcard_arm arm) offer_arms) e.span;
+    (match match_cases, offer_else_body offer_arms with
+     | Some _, Some body ->
+       raise (Except.TypeError [
+         Text "an `offer` with a `match` cannot have a `#` arm";
+         Label (None, body.span, "this arm runs when no other arm can");
+         Help "remove the `#` arm"])
+     | _ -> ());
+    check_offer_arm_kinds "offer" offer_arms;
     (* Blocking arms are lowered as instantaneous; keep the ports they had. *)
     if offer_construct_kind offer_arms = Blocking then
       HandshakeResolve.mark_protocol_agnostic e.span;
@@ -1196,11 +1271,11 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       | None -> (offer_arms, None)
     in
     let offer_msg_groups =
-      List.map (fun (offer_arm, _) -> offer_msg_group_of_arm e.span offer_arm) offer_arms
+      List.map (fun (offer_arm, _) -> offer_msg_group_of_arm offer_arm) offer_arms
     in
     let cond_td = Typing.offer_condition graph ctx offer_msg_groups (offer_construct_kind offer_arms) in
     set_origin cond_td.ld.lt.live offer_kw e.span;
-    let ctx_after_choice = BuildContext.wait graph ctx cond_td.ld.lt.live in
+    let ctx_after_choice = BuildContext.wait graph ctx cond_td.ld.lt.live e.span in
     (* The retry re-enters the choice itself, not anything before it. *)
     let ctx_after_choice = match retry_var with
       | Some x -> BuildContext.add_rec_var_binding ctx_after_choice x ctx_after_choice.current.id
@@ -1212,10 +1287,13 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       | _ -> false
     in
     if only_wildcard_offer then (
-      raise (Except.TypeError [Except.Text "The offer branch cannot be a wildcard arm"; Except.codespan_local e.span])
+      raise (Except.TypeError [
+        Text "an `offer` needs at least one message arm";
+        Label (None, keyword_span e.span "offer", "this `offer` has only an `else` branch");
+        Help "add an arm such as `x = irecv ep.req => ...`, or replace the `offer` with the body of its `else` branch"])
     ) else (
       let select_context_for_arm offer_arm =
-        let msg_group = offer_msg_group_of_arm e.span offer_arm in
+        let msg_group = offer_msg_group_of_arm offer_arm in
         let select_event = Typing.event_create graph (`Select (ctx_after_choice.current, msg_group)) in
         {
           ctx_after_choice with
@@ -1228,7 +1306,11 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
           let select_ctx = select_context_for_arm offer_arm in
           let td_result = lower_offer_arm_from_root select_ctx arm_expr offer_arm in
           if ends_in_recursion td_result && not (is_wildcard_arm offer_arm) then
-            raise (Except.TypeError [Except.Text "Recursive types not supported in offer branch ends"; Except.codespan_local e.span]);
+            raise (Except.TypeError [
+              Text "an `offer` arm cannot end in `recurse`";
+              Label (None, arm_expr.span, "this arm always ends in a `recurse`");
+              Note "only the `else` branch of an `offer` may end in `recurse`";
+              Help "let the arm finish, and put the `recurse` after the `offer`"]);
           (select_ctx, td_result)
         ) offer_arms
       in
@@ -1282,8 +1364,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     )
     
   | XOffer (offer_arms, state_selector, xoffer_fair) ->
-    check_offer_arm_kinds "xoffer" offer_arms
-      (List.exists (fun (arm, _) -> is_wildcard_arm arm) offer_arms) e.span;
+    check_offer_arm_kinds "xoffer" offer_arms;
     (* A single-branch xoffer asserts its own signal unconditionally, so it
        works under either declared protocol. *)
     if List.length (List.filter (fun (arm, _) -> not (is_wildcard_arm arm)) offer_arms) = 1 then
@@ -1296,7 +1377,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       | None -> (offer_arms, None)
     in
     let offer_msg_groups =
-      List.map (fun (offer_arm, _) -> offer_msg_group_of_arm e.span offer_arm) offer_arms
+      List.map (fun (offer_arm, _) -> offer_msg_group_of_arm offer_arm) offer_arms
     in
     let is_wildcard_present =
       List.exists (fun (offer_arm, _) -> is_wildcard_arm offer_arm) offer_arms
@@ -1306,15 +1387,18 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     in
     let non_wildcard_msg_defs =
       List.map (fun (offer_arm, _) ->
-        let msg_group = offer_msg_group_of_arm e.span offer_arm in
+        let msg_group = offer_msg_group_of_arm offer_arm in
         lookup_offer_msg_defs msg_group |> List.combine msg_group
       ) offer_arm_filtered
     in
-    do_sanity_check_offer (List.flatten non_wildcard_msg_defs) e.span;
+    List.iter2 (fun (arm, _) defs ->
+      List.iter2 (fun (phrase, span, _) (m, def) -> check_xoffer_handshake m def phrase span)
+        (offer_arm_atoms arm) defs
+    ) offer_arm_filtered non_wildcard_msg_defs;
 
     let cond_td = Typing.offer_condition ~fair:xoffer_fair graph ctx offer_msg_groups (offer_construct_kind offer_arms) in
     set_origin cond_td.ld.lt.live offer_kw e.span;
-    let ctx = BuildContext.wait graph ctx cond_td.ld.lt.live in
+    let ctx = BuildContext.wait graph ctx cond_td.ld.lt.live e.span in
     (* The retry re-enters the choice itself, not anything before it. *)
     let ctx = match retry_var with
       | Some x -> BuildContext.add_rec_var_binding ctx x ctx.current.id
@@ -1335,13 +1419,24 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       max 1 (Utils.int_log2 (if needs_none_code then length_offering + 1 else length_offering)) in
 
     let find_wire_ctx ct id =
-      let binding = Typing.context_lookup ct id in
-      let ctx_string = String.concat " , " (Utils.StringMap.fold (fun id _ acc -> id :: acc) ct []) in
-      let td = unwrap_or_err (Printf.sprintf "Could not find a binding for %s in context [%s]" id ctx_string)  e.span binding in
+      let keyword = keyword_span e.span (if xoffer_fair then "fair" else "xoffer") in
+      let td = match Typing.context_lookup ct id with
+        | Some td -> td
+        | None when Utils.StringMap.mem id graph.regs ->
+          raise (Except.TypeError [
+            Text (Printf.sprintf "the selector of an `xoffer` must be a value, but `%s` is a register" id);
+            Label (None, keyword, Printf.sprintf "this `xoffer` is selected by `%s`" id);
+            Help (Printf.sprintf "read the register into a value first: `let sel = *%s >> xoffer sel { ... }`" id)])
+        | None -> unknown_value graph ci ctx id keyword
+      in
       let w = unwrap_or_err (Printf.sprintf "No wire associated with this binding %s" id)  e.span td.binding_val.w in
       let bit_leni = (Utils.int_log2 (List.length offer_arm_filtered)) in
       if w.size <> bit_leni then
-        raise (Except.TypeError [Except.Text (Printf.sprintf "State selector wire size mismatch: expected %d but got %d" bit_leni w.size); Except.codespan_local e.span])
+        raise (Except.TypeError [
+          Text (Printf.sprintf "the selector `%s` is %s wide but this `xoffer` needs %s" id (DTypeCheck.bits w.size) (DTypeCheck.bits bit_leni));
+          Label (None, keyword, Printf.sprintf "this `xoffer` is selected by `%s`" id);
+          Note (Printf.sprintf "the selector picks among %d arms, so it must be %s wide" (List.length offer_arm_filtered) (DTypeCheck.bits bit_leni));
+          Help (Printf.sprintf "make `%s` %s wide, e.g. `logic[%d]`" id (DTypeCheck.bits bit_leni) bit_leni)])
       else
       (graph.wires, w)
     in
@@ -1374,7 +1469,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         updated_wire_list'
     in
     if List.length updated_wire_list < max_len then
-      raise (event_graph_error_default (Printf.sprintf "Compiler error in xoffer: wire list length less than expected! current = %d| expected = %d" (List.length updated_wire_list) max_len) e.span) ;
+      raise (Except.internal_error (Printf.sprintf "xoffer has %d arm wires, fewer than %d" (List.length updated_wire_list) max_len));
 
 
       let index_values = List.fold_left (fun acc idx ->
@@ -1655,22 +1750,25 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     let entry = Typing.event_create graph (`Seq (ctx.current, `Cycles 0)) in
     let ctx = {ctx with current = entry} in
     let new_ctx = BuildContext.add_rec_var_binding ctx id ctx.current.id in
-    let endi = construct_graphIR graph ci new_ctx body in 
-    if endi.ld.lt.live.id = ctx.current.id then
-      Except.warn [Text "Recursion may not terminate!"; Except.codespan_local e.span];
-    endi 
+    construct_graphIR graph ci new_ctx body
   | Recursor id ->
-    let rec_event_id_opt = BuildContext.lookup_rec_var_binding ctx id in
-    if Option.is_none rec_event_id_opt then
-      raise (Except.TypeError [Text ("Undefined recursion variable " ^ id); Except.codespan_local e.span]);
+    let rec_event_id = match BuildContext.lookup_rec_var_binding ctx id with
+      | Some n -> n
+      | None ->
+        let enclosing = List.map (fun (name, _) -> (name, "`rec` block")) ctx.rec_var_map in
+        raise (Except.TypeError (
+          Except.[Text (Printf.sprintf "`recurse %s` is outside any `rec %s` block" id id);
+           Label (None, e.span, Printf.sprintf "there is no enclosing `rec %s { ... }`" id);
+           Note (Printf.sprintf "`recurse %s` starts the enclosing `rec %s { ... }` block again, so it must be written inside it" id id)]
+          @ Except.did_you_mean id enclosing))
+    in
     (* The check graph is already unrolled, so the last copy ends here instead
        of looping back; this keeps the graph acyclic. *)
     if ctx.lt_check_phase then begin
+      check_recursion_delay graph id rec_event_id ctx.current e.span;
       ctx.current.is_recurse <- true;
       Typing.const_data graph None unit_dtype ctx.current
     end else
-    
-    let rec_event_id = Option.get rec_event_id_opt in
     let rec_event = Typing.lookup_event graph rec_event_id
       |> unwrap_or_err ("Invalid recursion event id " ^ string_of_int rec_event_id) e.span in
     ctx.current.is_recurse <- true;

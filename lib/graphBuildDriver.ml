@@ -2,6 +2,18 @@ open Lang
 open GraphBuildContext
 open EventGraph
 
+(* The event where the thread starts again; a [recursive] thread needs a [recurse]. *)
+let restart_event (g : event_graph) =
+  match List.find_opt (fun (e : event) -> e.is_loop_terminal) g.events with
+  | Some e -> e
+  | None ->
+    raise (Except.TypeError [
+      Text "this `recursive` thread never reaches `recurse`";
+      Label (None, g.thread_codespan, "no path through this thread ends in `recurse`");
+      Note "a `recursive` thread starts again only at `recurse`";
+      Help "end the thread with `recurse`, or write it as `loop { ... }`, which starts again whenever its body finishes"
+    ])
+
 (** Build, check, and optimise the event graph for a single thread body.
 
     @param config   Compilation configuration (controls lt-checks, two-round,
@@ -22,7 +34,7 @@ let build_thread config ci construct_graphIR (graph : event_graph) (e : Lang.exp
       let td  = construct_graphIR tmp_graph ci
         (Typing.BuildContext.create_empty tmp_graph true)
         unrolled_e in
-      tmp_graph.last_event_id <- (EventGraphOps.find_last_event tmp_graph).id;
+      tmp_graph.last_event_id <- (restart_event tmp_graph).id;
       tmp_graph.is_general_recursive <- tmp_graph.last_event_id <> td.ld.lt.live.id;
       (* Optimise before lifetime check so the check sees the simplified graph *)
       let tmp_graph = GraphOpt.optimize config true ci tmp_graph in
@@ -43,7 +55,7 @@ let build_thread config ci construct_graphIR (graph : event_graph) (e : Lang.exp
     (* discard after type checking *)
     let ctx = Typing.BuildContext.create_empty graph false in
     let td  = construct_graphIR graph ci ctx e in
-    graph.last_event_id <- (EventGraphOps.find_last_event graph).id;
+    graph.last_event_id <- (restart_event graph).id;
     if not config.Config.disable_session_checks && Option.is_some graph.interface_protocol then begin
         SessionCheck.check_generalized_session config graph module_name;
         SessionTrace.mark_checked graph;
@@ -138,15 +150,24 @@ let build_proc (config : Config.compile_config) sched module_name param_values
       let proc_interface_protocol = Array.init (List.length body.threads) (fun i ->
         if i >= List.length proc.interface then None
         else let intf = List.nth proc.interface i in
-        let session = SessionHelper.lookup_interface ci.session_defs intf.d
-          |> unwrap_or_err ("Undefined interface " ^ intf.d) intf.span in
+        let session = SessionHelper.find_interface ci.session_defs intf.d intf.span in
         Some session.d.body
       ) in
-      if (List.length proc.interface > List.length body.threads) then
-        raise (Except.TypeError [Text (Printf.sprintf "Process %s has more interfaces than threads!" proc.name)]);
+      let count n what = if n = 1 then "1 " ^ what else Printf.sprintf "%d %ss" n what in
+      let n_intf = List.length proc.interface and n_threads = List.length body.threads in
+      if n_intf > n_threads then
+        raise (Except.TypeError [
+          Text (Printf.sprintf "`%s` has %s but %s" proc.name (count n_intf "interface") (count n_threads "thread"));
+          Label (None, (List.nth proc.interface n_threads).span, "no thread follows this interface");
+          Note "each interface of a process is checked against the thread in the same position: the first interface against the first thread, and so on";
+          Help "add a thread such as `loop { ... }` for each interface, or remove the extra interfaces"]);
 
       if body.threads = [] then
-        raise (Except.TypeError [Text (Printf.sprintf "Process %s must have at least one thread!" proc.name)]);
+        raise (Except.TypeError [
+          Text (Printf.sprintf "`%s` has no threads" proc.name);
+          Except.codespan_local {proc.span with ed = {proc.span.st with pos_cnum = proc.span.st.pos_cnum + 4}};
+          Note "every process needs at least one thread, even one that only spawns other processes";
+          Help "add a thread to the process body, e.g. `loop { cycle 1 }`"]);
 
       let proc_threads = List.mapi (fun i ((e, reset_by) : expr_node * message_specifier option) ->
         let protocol = proc_interface_protocol.(i) in
@@ -195,8 +216,7 @@ let build ?all_procs (config : Config.compile_config) sched module_name param_va
 
   let add_proc_args (proc : proc_def) =
     List.iter (fun (itf : identifier ast_node) ->
-      let session = SessionHelper.lookup_interface cunit.session_defs itf.d
-        |> unwrap_or_err ("Undefined interface " ^ itf.d) itf.span in
+      let session = SessionHelper.find_interface cunit.session_defs itf.d itf.span in
       let session_params = session.d.params in
       let existing_arg_names =
         List.map (fun (arg : endpoint_def ast_node) -> arg.d.name) proc.args
@@ -217,63 +237,21 @@ let build ?all_procs (config : Config.compile_config) sched module_name param_va
 
 
   (* Add channel defs and correct spawn def from interface and pools *)
-
- let lookup_channel_inst_from_pools (p : pool_inst) (p_defs : (interface_pool_def ast_node) list) (default_span : code_span) =
-  let pool_def_opt = List.find_opt (fun (pd : interface_pool_def ast_node) -> pd.d.pool_id = p.p_ty) p_defs in
-  match pool_def_opt with
-  | Some pool_def ->
-      pool_def.d.pool_channels
-  | None ->
-    raise (Except.TypeError [Text ("Undefined interface pool " ^ p.p_id); Except.codespan_local default_span])  
-  in
-
-  let lookup_pool_inst_from_pools (id : identifier) (p_defs : (interface_pool_def ast_node) list) (default_span : code_span) =
-    let pool_def_opt = List.find_opt (fun (pd : interface_pool_def ast_node) -> pd.d.pool_id = id) p_defs in
-    match pool_def_opt with
-    | Some pool_def ->
-        pool_def
-    | None ->
-      raise (Except.TypeError [Text ("Undefined interface pool " ^ id); Except.codespan_local default_span])
-  in
-
-  let lookup_pool_ty_from_id (id : identifier) (p_defs : (pool_inst ast_node) list) (default_span : code_span) =
-    let pool_inst_opt = List.find_opt (fun (pi : pool_inst ast_node) -> pi.d.p_id = id) p_defs in
-    match pool_inst_opt with
-    | Some pool_inst ->
-        pool_inst.d.p_ty
-    | None ->
-      raise (Except.TypeError [Text ("Undefined interface pool instance " ^ id); Except.codespan_local default_span])
-  in
-
-
-  
-  let get_params_from_interface_params (ip : ifc_instantiation) (p_defs : (interface_pool_def ast_node) list) (ifc_list : (pool_inst ast_node) list) (default_span : code_span) =
-    let pi = lookup_pool_ty_from_id ip.pid ifc_list default_span in
-    let pool_def = lookup_pool_inst_from_pools pi p_defs default_span in
-    let interface_opt = List.find_opt (fun p -> p.d.inf_mem_id = ip.pifc_id) pool_def.d.interface_members in
-    match interface_opt with
-    | Some interface_member ->
-      (
-        match interface_member.d.interface_class_id, interface_member.d.member_proc with
-        | Some intf_id, _ | None, Some intf_id ->
-          List.map (fun param -> Lang.SingleEp param) intf_id.params
-        | None, None ->
-          raise (Except.TypeError [Text ("Currently only interface instantiation is supported in pool members, but got none for " ^ ip.pifc_id ^ " in pool " ^ ip.pid); Except.codespan_local default_span])
-      )
-    | None ->
-      raise (Except.TypeError [Text ("Undefined interface member " ^ ip.pifc_id ^ " in pool " ^ ip.pid); Except.codespan_local default_span])
-  in
-    
-
   List.iter (fun (proc : proc_def) ->
     match proc.body with
     | Extern _ -> ()
     | Native p ->
       List.iter (fun (ps : pool_inst ast_node) ->
-        let channels = lookup_channel_inst_from_pools ps.d cunit.pools ps.span in
+        let channels = SessionHelper.lookup_channel_inst_from_pools ps.d cunit.pools ps.span in
         p.channels <- p.channels @ channels ;
 
-          let pool_def = lookup_pool_inst_from_pools ps.d.p_ty cunit.pools ps.span in
+          let pool_def = SessionHelper.lookup_pool_inst_from_pools ps.d.p_ty cunit.pools ps.span in
+          if pool_def.d.interface_members = [] then
+            raise (Except.TypeError [
+              Text (Printf.sprintf "pool `%s` has no members" pool_def.d.pool_id);
+              Except.codespan_local ps.span;
+              Note "the members of a pool follow its channels and `;`, e.g. `m : intfc(a)` or `m : proc p(a)`";
+              Help (Printf.sprintf "add members to `%s`, or remove the pool instance `%s`" pool_def.d.pool_id ps.d.p_id)]);
           (* The unit holds only the process being built; members may name any process. *)
           let procs = Option.value all_procs ~default:cunit.procs in
           let proc_member = SessionInfer.process_member procs cunit.func_defs cunit.session_defs in
@@ -300,7 +278,7 @@ let build ?all_procs (config : Config.compile_config) sched module_name param_va
         if Option.is_some s.d.interface_params then
           let interface_params = Option.get s.d.interface_params in
           List.iter (fun ip ->
-            let params = get_params_from_interface_params ip cunit.pools  p.pool_insts s.span in
+            let params = SessionHelper.get_params_from_interface_params ip cunit.pools p.pool_insts s.span in
             s.d.params <- s.d.params @ params
           )interface_params
       ) p.spawns

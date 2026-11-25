@@ -117,7 +117,7 @@ let compose verbose name inputs =
 
 let create_product ?(message_sets = []) session_ids verbose pool_id =
   let members = build_members message_sets session_ids verbose in
-  if members = [] then raise (TypeError [Text ("Pool " ^ pool_id ^ " has no interface members")]);
+  if members = [] then raise (TypeError [Text ("pool `" ^ pool_id ^ "` has no members")]);
   let product, _, _ = compose verbose pool_id members in
   product
 
@@ -148,7 +148,7 @@ let explain_result ~silent name (game : SessionGame2.game_result) =
 (* A residual is itself an input, retaining every original progress obligation. *)
 let check_compatibility_multiparty ?(silent = false) inputs pool_id verbose =
   if inputs = [] then
-    raise (TypeError [Text ("Pool " ^ pool_id ^ " has no interface members")]);
+    raise (TypeError [Text ("pool `" ^ pool_id ^ "` has no members")]);
   let progress_ids = List.concat_map (fun input -> input.progress_ids) inputs in
   let t0 = Unix.gettimeofday () in
   let product, internal_messages, boundary_messages = compose (verbose && not silent) pool_id inputs in

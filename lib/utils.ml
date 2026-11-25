@@ -63,3 +63,10 @@ let closest_name name candidates =
   |> function
     | [] -> None
     | (_, c) :: _ -> Some c
+
+let join_and = function
+  | [] -> ""
+  | [x] -> x
+  | xs ->
+    let rev = List.rev xs in
+    String.concat ", " (List.rev (List.tl rev)) ^ " and " ^ List.hd rev

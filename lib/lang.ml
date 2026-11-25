@@ -1328,23 +1328,40 @@ let offer_match_lookup (cases : (message_specifier list option * 'a) list) taken
   | Some (_, x) -> Some x
   | None -> List.find_map (fun (on, x) -> if on = None then Some x else None) cases
 
-(** An error message if the cases are not one per combination of arms. *)
+(** An offer match case key as written, e.g. [ep.req] or [{ep.req, ep.ack}]. *)
+let string_of_offer_case (ms : message_specifier list) =
+  match ms with
+  | [m] -> string_of_msg_spec m
+  | _ -> "{" ^ String.concat ", " (List.map string_of_msg_spec ms) ^ "}"
+
+(** An error message, with the offending case and a label for it if there is
+    one, unless the cases are one per combination of arms. *)
 let check_offer_match_cases (groups : message_specifier list list)
-    (cases : (message_specifier list option * 'a) list) =
+    (cases : (message_specifier list option * 'a) list) : (string * (string * 'a) option) option =
   let combinations = offer_arm_combinations groups in
-  let keys = List.filter_map fst cases in
-  let defaults = List.length (List.filter (fun (on, _) -> on = None) cases) in
   let missing = List.filter (fun c -> offer_match_lookup cases c = None) combinations in
-  let names ms = "{" ^ String.concat ", " (List.map string_of_msg_spec ms) ^ "}" in
-  match List.find_opt (fun k -> not (List.exists (same_msg_set k) combinations)) keys with
-  | Some k -> Some ("Offer match case " ^ names k ^ " is not a combination of the offer's arms")
+  (* The first case whose key repeats the key of an earlier case. *)
+  let rec repeated seen = function
+    | [] -> None
+    | (on, x) :: rest ->
+      let key = Option.map (List.sort_uniq compare) on in
+      if List.mem key seen then Some (on, x) else repeated (key :: seen) rest
+  in
+  match List.find_opt (fun (on, _) ->
+      match on with Some k -> not (List.exists (same_msg_set k) combinations) | None -> false) cases with
+  | Some (k, x) ->
+    let k = string_of_offer_case (Option.get k) in
+    Some (Printf.sprintf "`%s` is not a combination of this offer's arms" k,
+          Some (Printf.sprintf "the case for `%s`" k, x))
   | None ->
-    if List.length (List.sort_uniq compare (List.map (List.sort_uniq compare) keys)) <> List.length keys
-    then Some "Offer match has two cases for the same arms"
-    else if defaults > 1 then Some "Offer match has more than one default case"
-    else match missing with
-      | m :: _ -> Some ("Offer match has no case for arms " ^ names m)
-      | [] -> None
+    match repeated [] cases, missing with
+    | Some (Some k, x), _ ->
+      let k = string_of_offer_case k in
+      Some (Printf.sprintf "the offer match has two cases for `%s`" k,
+            Some (Printf.sprintf "the second case for `%s`" k, x))
+    | Some (None, x), _ -> Some ("the offer match has two `_` cases", Some ("the second `_` case", x))
+    | None, m :: _ -> Some (Printf.sprintf "the offer match has no case for `%s`" (string_of_offer_case m), None)
+    | None, [] -> None
 
 (** An error message unless every arm of an offer match is a message whose
     continuation starts with a delay. *)

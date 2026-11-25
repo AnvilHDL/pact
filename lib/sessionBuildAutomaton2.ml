@@ -598,7 +598,7 @@ let rec build_automaton (name : identifier option) (st : session_type)
     let case_list = List.map (fun c -> (c.match_on, c.match_body)) cases in
     (match check_offer_match_cases
              (Array.to_list arms |> List.map (fun (_, g) -> MsgSet.elements g)) case_list with
-     | Some err -> raise (TypeError [ Text err; codespan_local default_span ])
+     | Some (err, _) -> raise (TypeError [ Text err; codespan_local default_span ])
      | None -> ());
     (match check_offer_match_arms offerings with
      | Some err -> raise (TypeError [ Text err; codespan_local default_span ])

@@ -54,6 +54,18 @@ let string_of_use (u : use) =
   | Blocking, true -> "recv"
   | Blocking, false -> "send"
 
+(* A use site as written, e.g. "`irecv ep.req`" or "`recv ep.req` in an `xoffer`". *)
+let use_phrase (u : use) msg_name =
+  let op = Printf.sprintf "`%s %s.%s`" (string_of_use u) u.use_endpoint msg_name in
+  if Hashtbl.mem exclusive_offer_spans u.use_span then op ^ " in an `xoffer`" else op
+
+(* Why a use site needs the mode it demands. *)
+let use_reason (u : use) =
+  if Hashtbl.mem exclusive_offer_spans u.use_span then
+    "an `xoffer` raises the handshake signal only for the arm it picks"
+  else if u.use_is_recv then "`irecv` raises ready unconditionally"
+  else "`isend` raises valid unconditionally"
+
 (* Every message use in a process, keyed by canonicalised endpoint and message. *)
 let collect_uses (pg : EventGraph.proc_graph) : use list KeyMap.t =
   let tbl = ref KeyMap.empty in
@@ -98,29 +110,32 @@ let resolve_key msg_name (uses : use list) (declared : handshake_modes option) =
       match demanded_mode u with
       | Some needed when needed <> mode ->
         raise (Except.TypeError [
-          Except.Text (Printf.sprintf
-            "'%s' on %s.%s needs a %s message, but %s is declared %s (%s)"
-            (string_of_use u) u.use_endpoint msg_name (string_of_mode needed)
+          Text (Printf.sprintf "%s needs a %s message, but `%s` is declared %s"
+            (use_phrase u msg_name) (string_of_mode needed) msg_name (string_of_mode mode));
+          Label (None, u.use_span, Printf.sprintf "%s, which fits only a %s message" (use_reason u) (string_of_mode needed));
+          Note (Printf.sprintf "`%s` is declared %s with `%s` in its channel class"
             msg_name (string_of_mode mode) (annotation_of_mode mode));
-          Except.codespan_local u.use_span])
+          Help (Printf.sprintf "remove `%s` from `%s` so its handshake is chosen from how it is used, or use `%s`, which works with either handshake"
+            (annotation_of_mode mode) msg_name (if u.use_is_recv then "recv" else "send"))])
       | _ -> ()
     ) uses;
     mode
   | None ->
-    (* Messages have a fixed direction, so the two demands should not collide;
-       the check guards against that changing. *)
+    (* Messages have a fixed direction, so the two demands collide only through
+       an exclusive offer. *)
     let wants_ready = List.find_opt (fun u -> demanded_mode u = Some ValidReady) uses
     and wants_ack = List.find_opt (fun u -> demanded_mode u = Some ValidAck) uses in
     (match wants_ready, wants_ack with
      | Some r, Some a ->
+       let label u mode = Except.Label (None, u.use_span,
+         Printf.sprintf "%s needs a %s message" (use_phrase u msg_name) (string_of_mode mode)) in
        raise (Except.TypeError [
-         Except.Text (Printf.sprintf
-           "conflicting handshakes for %s.%s: '%s' needs %s but '%s' needs %s, \
-            and a message has only one reverse handshake port"
-           r.use_endpoint msg_name
-           (string_of_use r) (string_of_mode ValidReady)
-           (string_of_use a) (string_of_mode ValidAck));
-         Except.codespan_local r.use_span])
+         Text (Printf.sprintf "`%s.%s` is used in ways that need different handshakes" r.use_endpoint msg_name);
+         label r ValidReady; label a ValidAck;
+         Note "a message has one reverse handshake port: ready (valid/ready) or ack (valid/ack)";
+         (let plain = if Hashtbl.mem exclusive_offer_spans r.use_span then a else r in
+          Help (Printf.sprintf "outside the `xoffer`, write `%s` instead of `%s`; it works with either handshake"
+            (if plain.use_is_recv then "recv" else "send") (string_of_use plain)))])
      | Some _, None -> ValidReady
      | None, Some _ -> ValidAck
      | None, None -> ValidAck)

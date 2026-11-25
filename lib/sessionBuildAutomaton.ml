@@ -304,7 +304,7 @@ let rec build_automaton (name : identifier option) (st: Lang.session_type) (defa
         let arms = List.filter_map (fun (o : offering_session_type) ->
           Option.map (fun g -> (o, g)) (trigger_msg_group o.Lang.trigger)) offerings |> Array.of_list in
         let case_list = List.map (fun c -> (c.match_on, c.match_body)) cases in
-        Option.iter fail (check_offer_match_cases (Array.to_list arms |> List.map snd) case_list);
+        Option.iter (fun (err, _) -> fail err) (check_offer_match_cases (Array.to_list arms |> List.map snd) case_list);
         Option.iter fail (check_offer_match_arms offerings);
         let all_blocking = Array.for_all (fun ((o : offering_session_type), _) -> trigger_is_blocking o.Lang.trigger) arms in
         let all_nonblocking = Array.for_all (fun ((o : offering_session_type), _) -> trigger_is_nonblocking o.Lang.trigger) arms in

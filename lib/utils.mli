@@ -159,3 +159,6 @@ val list_unordered_join : 'a list -> 'a list -> 'a list
 
 (** The candidate closest to a name, if one is close enough to be a likely typo. *)
 val closest_name : string -> string list -> string option
+
+(** Joins words for a sentence: ["a"], ["a and b"], ["a, b and c"]. *)
+val join_and : string list -> string

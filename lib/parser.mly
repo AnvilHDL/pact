@@ -887,18 +887,15 @@ expr:
   { Lang.Debug Lang.DebugFinish }
 | LEFT_BRACKET; li = separated_list(COMMA, node(expr)); RIGHT_BRACKET
   { Lang.List li }
-| fair = boption(KEYWORD_FAIR); KEYWORD_XOFFER;  LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
+| fair = fair_opt; KEYWORD_XOFFER;  LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
   else_v = offer_else_branch?
   { Lang.XOffer (ParserHelper.add_offer_else offer_arms else_v, None, fair) }
-| fair = boption(KEYWORD_FAIR); KEYWORD_XOFFER; selector = IDENT; LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
+| fair = fair_opt; KEYWORD_XOFFER; selector = IDENT; LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
   else_v = offer_else_branch?
   { Lang.XOffer (ParserHelper.add_offer_else offer_arms else_v, Some (selector, Lang.OrderRotate), fair) }
-| fair = boption(KEYWORD_FAIR); KEYWORD_XOFFER; order = IDENT; selector = IDENT; LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
+| fair = fair_opt; KEYWORD_XOFFER; order = IDENT; selector = IDENT; LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
   else_v = offer_else_branch?
-  { let order = match order with
-      | "rotate" -> Lang.OrderRotate
-      | "tree" -> Lang.OrderTree
-      | _ -> raise (Except.TypeError [Except.Text ("Unknown xoffer order " ^ order ^ "; use rotate or tree")]) in
+  { let order = ParserHelper.xoffer_order order selector {Lang.st = $startpos(order); Lang.ed = $endpos(order)} in
     Lang.XOffer (ParserHelper.add_offer_else offer_arms else_v, Some (selector, order), fair) }
 | KEYWORD_OFFER;  LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
   else_v = offer_else_branch?
@@ -906,13 +903,18 @@ expr:
 | KEYWORD_OFFER;  LEFT_BRACE; offer_arms = separated_list(COMMA, offer_arm); RIGHT_BRACE;
   KEYWORD_MATCH; LEFT_BRACE; cases = separated_nonempty_list(COMMA, offer_match_arm); RIGHT_BRACE
   { Lang.OfferMatch (offer_arms, cases) }
+// Inlined so that a construct without `fair` starts at its keyword.
+%inline fair_opt:
+| { false }
+| KEYWORD_FAIR { true }
+;
 expr_in_parenthese:
   LEFT_PAREN; e = expr; RIGHT_PAREN
   { e }
 ;
 
 if_branch:
-| fair = boption(KEYWORD_FAIR); KEYWORD_IF; cond = node(expr); LEFT_BRACE; then_v = node(expr); RIGHT_BRACE;
+| fair = fair_opt; KEYWORD_IF; cond = node(expr); LEFT_BRACE; then_v = node(expr); RIGHT_BRACE;
   else_v = else_branch?
   { Lang.IfExpr (cond, then_v, Option.value ~default:Lang.dummy_unit_node else_v, fair) }
 // | KEYWORD_TRY; ident = IDENT; EQUAL; KEYWORD_RECV; recv_pack = recv_pack
@@ -926,13 +928,13 @@ if_branch:
 | KEYWORD_TRY; ident = IDENT; EQUAL; KEYWORD_RECV; recv_pack = recv_pack;
   LEFT_BRACE; then_v = node(expr); RIGHT_BRACE; else_v = else_branch?
   { ignore (ident, recv_pack, then_v, else_v);
-    ParserHelper.reject_blocking_try "recv" {Lang.st = $startpos; Lang.ed = $endpos} }
+    ParserHelper.reject_blocking_try "recv" {Lang.st = $startpos($4); Lang.ed = $endpos(recv_pack)} }
 // | KEYWORD_TRY; KEYWORD_SEND; send_pack = send_pack
 //   { Lang.TrySend (send_pack, Lang.dummy_unit_node, Lang.dummy_unit_node) }
 | KEYWORD_TRY; KEYWORD_SEND; send_pack = send_pack;
   LEFT_BRACE; then_v = node(expr); RIGHT_BRACE; else_v = else_branch?
   { ignore (send_pack, then_v, else_v);
-    ParserHelper.reject_blocking_try "send" {Lang.st = $startpos; Lang.ed = $endpos} }
+    ParserHelper.reject_blocking_try "send" {Lang.st = $startpos($2); Lang.ed = $endpos(send_pack)} }
 ;
 
 else_branch:
@@ -1056,7 +1058,7 @@ offer_match_arm:
   { (Some ms, body) }
 | id = IDENT; EQ_GT; body = node(expr)
   { if id = "_" then (None, body)
-    else raise (Except.TypeError [Except.Text ("Offer match cases name messages or _, not " ^ id)]) }
+    else ParserHelper.bad_offer_match_case id {Lang.st = $startpos(id); Lang.ed = $endpos(id)} }
 ;
 
 // The else branch of an offer/xoffer; desugars to a wildcard arm.

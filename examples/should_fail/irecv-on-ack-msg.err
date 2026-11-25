@@ -1,6 +1,8 @@
-error: 'irecv' on e.req needs a valid/ready message, but req is declared valid/ack (>>)
+error: `irecv e.req` needs a valid/ready message, but `req` is declared valid/ack
  --> should_fail/irecv-on-ack-msg.anvil:6:20
   |
 6 |     loop { let v = irecv e.req >> dprint "got %d" (v); cycle 1 }
-  |                    ^^^^^^^^^^^
+  |                    ^^^^^^^^^^^ `irecv` raises ready unconditionally, which fits only a valid/ready message
+  = note: `req` is declared valid/ack with `>>` in its channel class
+  = help: remove `>>` from `req` so its handshake is chosen from how it is used, or use `recv`, which works with either handshake
 

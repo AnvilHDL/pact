@@ -720,8 +720,9 @@ let combinational_codegen (config : Config.compile_config) (graph : event_graph)
           | DebugFinish
           | DebugPrint _ -> (
             Except.warn [
-              Except.Text (Printf.sprintf "Thread %d could be combinational but has debug actions; not optimising it" graph.thread_id);
-              Except.codespan_local a.span
+              Except.Text "a debug action keeps this thread from being generated as combinational logic";
+              Except.Label (None, a.span, "this debug action");
+              Except.Note "without debug actions, the thread would be generated as combinational logic"
             ];
             false
           )

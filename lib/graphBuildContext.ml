@@ -91,9 +91,16 @@ module Typing = struct
   let lookup_event g id =
     List.find_opt (fun (e : event) -> e.id = id) g.events
   
-  let sync_data g (current : event) (td: lowering_data) =
+  (* The code at [span] would run after a [recurse]. *)
+  let never_reached_message span = Except.[
+    Text "this code is never reached";
+    Label (None, span, "this would run after a `recurse`, which never finishes");
+    Help "move this code before the `recurse`, or to where it should run"
+  ]
+
+  let sync_data g (current : event) (td: lowering_data) span =
     if current.is_recurse || (td.lt.live.is_recurse) then
-        raise (Except.TypeError [(Text "[Sync Data] Non terminating program detected : Please Check"); (Except.codespan_local g.thread_codespan)]);
+      raise (Except.TypeError (never_reached_message span));
     let ev = event_create g (`Later (current, td.lt.live)) in
     {ld = {td with lt = {td.lt with live = ev}}}
 
@@ -143,9 +150,9 @@ module Typing = struct
       {ctx with cg_lt_ctx = context_empty}
     let add_binding (ctx : t) (v : identifier) (d : lowering_data) (s : Lang.code_span) : t =
       {ctx with cg_lt_ctx = context_add ctx.cg_lt_ctx v d s}
-    let wait g (ctx : t) (other : event) : t =
+    let wait g (ctx : t) (other : event) span : t =
       if ctx.current.is_recurse || other.is_recurse then
-        raise (Except.TypeError [(Text "[wait] Non terminating program detected : Please Check"); (Except.codespan_local g.thread_codespan)])
+        raise (Except.TypeError (never_reached_message span))
       else
       {ctx with current = event_create g (`Later (ctx.current, other))}
 
@@ -163,21 +170,8 @@ module Typing = struct
 
     let branch g (ctx : t) (br_info : branch_info) : t =
       let new_branch_ends = List.filter (fun (eid : event) -> (not eid.is_recurse)&&(not (match eid.source with `Recurse _ -> true | _ -> false))) br_info.branches_val in
-      (* Restarting the thread is how a [recursive] thread loops, so only a
-         side that ends in a named [recurse X] makes the branch suspicious.
-         A nested branch that never completes has already been reported. *)
-      let restarts_thread (eid : event) =
-        eid.is_loop_terminal
-        || (eid.is_recurse && match eid.source with `Branch (_, {branches_val = []; _}) -> true | _ -> false)
-      in
-      let ends_in_named_recursion = not (List.for_all restarts_thread br_info.branches_val) in
       let br_info = {br_info with branches_val = new_branch_ends} in
       if List.length br_info.branches_val = 0 then(
-        if ends_in_named_recursion then
-          Except.warn [
-            Text "Branch with all branches being recursive detected: This may lead to non-termination!";
-            Except.codespan_local g.thread_codespan
-          ];
         (* Every side recurses, so the branch never completes: its result is a
            join that never fires, marked so enclosing branches drop it too. *)
         let never = event_create g (`Branch (ctx.current, br_info)) in

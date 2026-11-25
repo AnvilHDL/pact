@@ -205,12 +205,6 @@ let print_graph_with_session_types g out =
   Printf.fprintf out "}\n";
   Printf.fprintf out "// END GRAPH WITH SESSION TYPES IN DOT FORMAT\n"
 
-let find_last_event g =
-  List.find (
-    fun e ->
-      e.is_loop_terminal
-  ) g.events
-
 let msg_op_phrase op (m : Lang.message_specifier) (kind : Lang.handshake_kind) =
   let prefix = match kind with Lang.Instant -> "i" | Lang.Blocking -> "" in
   Printf.sprintf "`%s%s %s.%s`" prefix op m.endpoint m.msg
