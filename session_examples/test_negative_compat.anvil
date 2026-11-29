@@ -1,3 +1,5 @@
+chan issue1_ch { left m1 : (logic@#1), left m2 : (logic@#1), left something : (logic@#1), left something_else : (logic@#1) }
+
 // Negative cases
 pool n1 { // false
     ep_le -- ep_ri : ch;
@@ -26,16 +28,16 @@ pool n4 { // false
 
 pool n5 { // false
     ep_le -- ep_ri : ch;
-    in51 : (#ep.m1+#ep.m2);#1,
-    in52 : #ep.m1;#1,
-    in53 : #ep.m2;#1
+    in51 : (#e12.m1+#e13.m2);#1,
+    in52 : #e12.m1;#1,
+    in53 : #e13.m2;#1
 }
 
 pool n6 { // false
     ep_le -- ep_ri : ch;
-    in61 : ⨁(#ep.m1 : #ep.m3, #ep.m2 : #ep.m4) ,
-    in62 : #ep.m1;#ep.m3,
-    in63 : #ep.m2
+    in61 : ⨁(#e12.m1 : #e12.m3, #e13.m2 : #e1.m4) ,
+    in62 : #e12.m1;#e12.m3,
+    in63 : #e13.m2
 }
 
 
@@ -46,9 +48,25 @@ pool n7 { // false
 }
 pool n8 { // true
     ep_le -- ep_ri : ch;
-    n81 : (() + ⋀(#ep.m1, #ep.m2));#1,
-    n82 :(#ep.m1;#1) ,
-    n83 : (#ep.m4; #ep.m2);#1,
-    n84 : #ep.m4;#1
+    n81 : (() + ⋀(#e12.m1, #e13.m2));#1,
+    n82 :(#e12.m1;#1) ,
+    n83 : (#e34.m4; #e13.m2);#1,
+    n84 : #e34.m4;#1
 
+}
+
+pool n9 { // false
+    ep_le -- ep_ri : ch;
+    n91 : ep.m1 ; ep.m2 ; #1,
+    n92 : ep.m2 ; ep.m1 ; #1
+}
+pool n10 { // false
+    c_le -- c_ri : issue1_ch;
+    n101 : c_le.something ; c_le.m2 ; #1,
+    n102 : c_ri.something_else ; c_ri.m1 ; #1
+}
+pool n11 { // false
+    ep_le -- ep_ri : ch;
+    n111 : ep.something ; ep.m2 ; #1,
+    n112 : ep.something_else ; ep.m1 ; #1
 }

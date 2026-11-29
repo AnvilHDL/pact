@@ -63,8 +63,12 @@ let generalized_type_debug ?(inferred = false) _out config =
     let open SessionFastCompat in
     
     (* Preprocess the pool to get session_ids with unified endpoints *)
-    let session_ids = SessionHelper.preprocess_pool_for_compatibility ~override:(override pool) ~proc_member:(proc_member !cunits)
-        pool session_type_defs in
+    match SessionHelper.preprocess_pool_for_compatibility ~override:(override pool) ~proc_member:(proc_member !cunits)
+        pool session_type_defs with
+    | exception Except.TypeError msg ->
+      CliOutput.compatibility pool.d.pool_id "error"
+        (List.filter_map (function Except.Text msg -> Some msg | _ -> None) msg |> String.concat "; ")
+    | session_ids ->
     if config.verbose then
       CliOutput.info "Checking pool %s (%d members together)"
         pool.d.pool_id (List.length session_ids);
@@ -84,7 +88,7 @@ let generalized_type_debug ?(inferred = false) _out config =
   ) pool_defs
 
 (* Each stage checks the accumulated subsystem together with one new member. *)
-let sequential_compatibility ~silent members pool_id verbose =
+let sequential_compatibility ~silent ~boundary members pool_id verbose =
   let open SessionCompatiblity2 in
   let open SessionAutomaton2 in
   let rec next_stage stage accumulated consumed next rest =
@@ -95,8 +99,10 @@ let sequential_compatibility ~silent members pool_id verbose =
         "Sequential composition cannot add %s: {%s} are already internal to the accumulated product. Use mode 3 to compose these members together."
         next.member_id (string_of_msgset reused))]);
     let name = Printf.sprintf "%s_sequential_%d" pool_id stage in
+    (* Later members may still take a boundary message. *)
+    let open_messages = List.fold_left (fun acc m -> MsgSet.union acc m.messages) boundary rest in
     let compatible, message, residual =
-      check_compatibility_multiparty ~silent [accumulated; next] name verbose in
+      check_compatibility_multiparty ~silent ~open_messages [accumulated; next] name verbose in
     if not compatible then (compatible, message)
     else match rest with
       | [] -> (compatible, message)
@@ -108,7 +114,8 @@ let sequential_compatibility ~silent members pool_id verbose =
   | [] -> raise (Except.TypeError [Except.Text ("Pool " ^ pool_id ^ " has no interface members")])
   | [member] ->
       let name = pool_id ^ "_sequential_1" in
-      let compatible, message, _ = check_compatibility_multiparty ~silent [member] name verbose in
+      let compatible, message, _ =
+        check_compatibility_multiparty ~silent ~open_messages:boundary [member] name verbose in
       (compatible, message)
   | first :: second :: rest ->
       next_stage 1 first first.messages second rest
@@ -167,15 +174,22 @@ let generalized_type_v2_debug ?(sequential = false) ?(inferred = false) _out con
           CliOutput.info "Checking pool %s (%d members, %s)"
             pool.d.pool_id (List.length session_ids) (String.lowercase_ascii mode);
         let members = SessionCompatiblity2.build_members message_sets session_ids config.verbose in
+        let inferred = SessionCompatiblity2.inferred_boundary pool members in
+        SessionCompatiblity2.warn_inferred_boundary pool members inferred;
+        let boundary = SessionAutomaton2.MsgSet.of_list (List.map fst inferred) in
         let compatible, message =
           if sequential then
-            sequential_compatibility ~silent:config.silent members pool.d.pool_id config.verbose
+            sequential_compatibility ~silent:config.silent ~boundary members pool.d.pool_id config.verbose
           else
             let compatible, message, _ =
-              SessionCompatiblity2.check_compatibility_multiparty ~silent:config.silent members
-                (pool.d.pool_id ^ "_simultaneous") config.verbose in
+              SessionCompatiblity2.check_compatibility_multiparty ~silent:config.silent
+                ~open_messages:boundary members (pool.d.pool_id ^ "_simultaneous") config.verbose in
             (compatible, message)
         in
+        let message =
+          match SessionCompatiblity2.boundary_summary members inferred with
+          | [] -> message
+          | summary -> String.concat "\n  " (String.trim message :: summary) in
         (string_of_bool compatible, message)
       with
       | Except.TypeError msg ->

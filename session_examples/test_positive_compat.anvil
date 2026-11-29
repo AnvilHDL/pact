@@ -51,9 +51,9 @@ pool p9 { // true
 
 pool p10 { // true
     ep_le -- ep_ri : ch;
-    ip101 : (#ep.m1 || #ep.m2);#1,
-    ip102 : #ep.m1;#1,
-    ip103 : #ep.m2;#1
+    ip101 : (#e12.m1 || #e13.m2);#1,
+    ip102 : #e12.m1;#1,
+    ip103 : #e13.m2;#1
 }
 
 pool p11 { // true
@@ -64,9 +64,9 @@ pool p11 { // true
 
 pool p12 {
     ep_le -- ep_ri : ch;
-    in121 : ((ep.m1;ep.m2) + (ep.m2;ep.m1));#1,
-    in122 : ep.m1;#1,
-    in123 : ep.m2;#1
+    in121 : ((e12.m1;e13.m2) + (e13.m2;e12.m1));#1,
+    in122 : e12.m1;#1,
+    in123 : e13.m2;#1
 }
 
 pool p13 {
@@ -81,18 +81,18 @@ pool p14 {
 }
 pool p15 { // false
     ep_le -- ep_ri : ch;
-    in151 : ep.m1;⋀(ep.m2,ep.m3);#1,
-    in152 : ep.m1;#1,
-    in153 : ⨁(#ep.m2,*);#1,
-    in154 : ⨁(#ep.m3,*);#1
+    in151 : e12.m1;⋀(e13.m2,e14.m3);#1,
+    in152 : e12.m1;#1,
+    in153 : ⨁(#e13.m2,*);#1,
+    in154 : ⨁(#e14.m3,*);#1
 }
 
 pool p16{
     ep_le -- ep_ri : ch;
-    ip161 : ep.m1;⨁(ep.m2,ep.m3);#1,
-    ip162 : ⨁(#ep.m1,*);#2,
-    ip163 : ⨁(#ep.m2,*);#3,
-    ip164 : ⨁(#ep.m3,*);#4
+    ip161 : e12.m1;⨁(e13.m2,e14.m3);#1,
+    ip162 : ⨁(#e12.m1,*);#2,
+    ip163 : ⨁(#e13.m2,*);#3,
+    ip164 : ⨁(#e14.m3,*);#4
 
 }
 
@@ -126,10 +126,10 @@ pool p22 {
 
 pool p23 { // true
     ep_le -- ep_ri : ch;
-    p231 : ⋀(#ep.m1, #ep.m2);#1,
-    p232 :(#ep.m1;#1) ,
-    p233 : (#ep.m4; #ep.m2);#1,
-    p234 : #ep.m4;#1
+    p231 : ⋀(#e12.m1, #e13.m2);#1,
+    p232 :(#e12.m1;#1) ,
+    p233 : (#e34.m4; #e13.m2);#1,
+    p234 : #e34.m4;#1
 
 }
 

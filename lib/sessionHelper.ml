@@ -538,7 +538,52 @@ let build_endpoint_mapping
           let param_names = List.map (fun (ep : Lang.endpoint_def ast_node) -> ep.d.name) interface_def.d.params in
           map_member_endpoints interface_member intf_inst param_names pool_channels
       | None -> Utils.StringMap.empty)
-  | None -> Utils.StringMap.empty
+  | None ->
+      (* Both ends of a pool channel are one endpoint. *)
+      List.fold_left (fun map (chan : Lang.channel_def ast_node) ->
+        Utils.StringMap.add chan.d.endpoint_right chan.d.endpoint_left map)
+        Utils.StringMap.empty pool_channels
+
+(* Endpoints a session type exchanges messages on. *)
+let rec endpoints_of_session_type sty =
+  let of_action = function AtomBMsg m | AtomNBMsg m -> [ m.endpoint ] in
+  let of_gap = function
+    | AtomicAct a -> of_action a
+    | AtomConjunction acts -> List.concat_map of_action acts
+    | AtomTerminal s -> endpoints_of_session_type s
+    | AtomDelay _ -> [] in
+  let of_offering (off : offering_session_type) =
+    of_gap off.trigger @ Option.fold ~none:[] ~some:endpoints_of_session_type off.continuation in
+  match sty with
+  | StySeq (a, b) | StyChoice (a, b) | StyFairChoice (a, b) | StyParallel (a, b) | StyLet (_, a, b) ->
+      endpoints_of_session_type a @ endpoints_of_session_type b
+  | StyFuture s | StyRec (_, s) -> endpoints_of_session_type s
+  | StyAtom g -> of_gap g
+  | StyOffer offs | StyXOffer offs | StyFairXOffer offs -> List.concat_map of_offering offs
+  | StyOfferMatch (offs, cases) ->
+      List.concat_map of_offering offs
+      @ List.concat_map (fun (c : offer_match_case) -> endpoints_of_session_type c.match_body) cases
+  | StyForall _ -> endpoints_of_session_type (expand_session_type_quantifiers sty)
+  | StySkip | StyEnd _ | StyVar _ -> []
+
+(* Multiparty endpoints are not supported yet. *)
+let check_two_party_endpoints (pool_def : interface_pool_def ast_node) members =
+  let uses = List.concat_map (fun ((sty : session_type ast_node), member) ->
+    List.map (fun ep -> (ep, member)) (endpoints_of_session_type sty.d)) members
+    |> List.sort_uniq compare in
+  List.sort_uniq compare (List.map fst uses) |> List.iter (fun endpoint ->
+    match List.filter_map (fun (ep, m) -> if ep = endpoint then Some m else None) uses with
+    | _ :: _ :: third :: _ as users ->
+        let span = match List.find_opt (fun ((_ : session_type ast_node), m) -> m = third) members with
+          | Some (sty, _) -> sty.span
+          | None -> pool_def.span in
+        raise (Except.TypeError [
+          Text (Printf.sprintf "endpoint `%s` in pool `%s` is used by %d members (%s), but an endpoint connects exactly two: multiparty endpoints are not supported yet"
+            endpoint pool_def.d.pool_id (List.length users)
+            (String.concat ", " (List.map (fun u -> "`" ^ u ^ "`") users)));
+          Except.codespan_local span;
+          Help "use a different endpoint for each pair of processes"])
+    | _ -> ())
 
 let preprocess_pool_for_compatibility ?(override = fun _ -> None)
     ?(proc_member = fun name _ ->
@@ -581,6 +626,7 @@ let preprocess_pool_for_compatibility ?(override = fun _ -> None)
             raise (Except.internal_error ("pool member " ^ intf_member.d.inf_mem_id ^ " has no type"))
         )
   ) pool_def.d.interface_members
+  |> fun members -> check_two_party_endpoints pool_def members; members
 
 (* [spawn p.m] spawns the process of pool member m, with its endpoints. *)
 let resolve_member_spawns (cunits : compilation_unit list) =

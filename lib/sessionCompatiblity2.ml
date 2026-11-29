@@ -71,6 +71,25 @@ let interface_argument_message_set channel_classes
     MsgSet.empty intf_inst.params
 
 
+(* An inline type on a pool endpoint takes all messages of its channel class, when defined. *)
+let inline_message_set channel_classes (pool : interface_pool_def ast_node)
+    (member : interface_mem_def ast_node) messages =
+  MsgSet.fold (fun (msg : message_specifier) acc ->
+    match List.find_opt (fun (c : channel_def ast_node) -> c.d.endpoint_left = msg.endpoint)
+            pool.d.pool_channels with
+    | Some channel when List.exists (fun (c : channel_class_def) -> c.name = channel.d.channel_class)
+                          channel_classes ->
+        let declared = channel_message_set channel_classes channel msg.endpoint in
+        if not (MsgSet.mem msg declared) then
+          raise (TypeError ([
+            Text (Printf.sprintf "channel class `%s` has no message `%s`, used by pool member `%s`"
+              channel.d.channel_class msg.msg member.d.inf_mem_id);
+            codespan_local member.span]
+            @ did_you_mean msg.msg (List.map (fun (m : message_specifier) -> (m.msg, "message"))
+                (MsgSet.elements declared))));
+        MsgSet.union acc declared
+    | _ -> acc) messages messages
+
 let prepare_pool ?override ?proc_member channel_classes session_defs pool =
   let session_ids = SessionHelper.preprocess_pool_for_compatibility ?override ?proc_member pool session_defs in
   let message_sets = List.map (fun (member : interface_mem_def ast_node) ->
@@ -80,11 +99,68 @@ let prepare_pool ?override ?proc_member channel_classes session_defs pool =
       | _ ->
           let session_node, _ = List.find
             (fun (_, id) -> id = member.d.inf_mem_id) session_ids in
-          messages_of_session_type session_node.d
+          inline_message_set channel_classes pool member (messages_of_session_type session_node.d)
     in
     (member.d.inf_mem_id, messages)) pool.d.interface_members
   in
   (session_ids, message_sets)
+
+let endpoint_users members endpoint =
+  List.filter_map (fun input ->
+    if MsgSet.exists (fun (m : message_specifier) -> m.endpoint = endpoint) input.messages
+    then Some input.member_id else None) members
+
+(* Messages on an undeclared endpoint that only one member uses. *)
+let inferred_boundary (pool : interface_pool_def ast_node) members =
+  let declared = List.concat_map (fun (c : channel_def ast_node) ->
+    [c.d.endpoint_left; c.d.endpoint_right]) pool.d.pool_channels in
+  List.concat_map (fun input ->
+    List.map (fun msg -> (msg, input.member_id)) (MsgSet.elements input.messages)) members
+  |> List.filter (fun ((msg : message_specifier), _) ->
+       not (List.mem msg.endpoint declared)
+       && List.length (endpoint_users members msg.endpoint) = 1)
+
+(* Inferred boundary grouped by endpoint. *)
+let boundary_by_endpoint members boundary =
+  List.sort_uniq compare (List.map (fun ((m : message_specifier), _) -> m.endpoint) boundary)
+  |> List.map (fun endpoint ->
+       (endpoint, endpoint_users members endpoint,
+        List.filter (fun ((m : message_specifier), _) -> m.endpoint = endpoint) boundary))
+
+let code s = "`" ^ s ^ "`"
+
+let describe_endpoint (endpoint, users, msgs) =
+  Printf.sprintf "endpoint %s is used only by %s: %s" (code endpoint)
+    (String.concat ", " (List.map code users))
+    (String.concat ", " (List.map (fun (m, _) -> code (string_of_msg_spec m)) msgs))
+
+let boundary_summary members boundary =
+  if boundary = [] then []
+  else
+    (boundary_by_endpoint members boundary
+     |> List.map (fun (endpoint, users, msgs) ->
+          Printf.sprintf "Inferred boundary on endpoint %s (used only by %s): {%s}"
+            endpoint (String.concat "," users)
+            (String.concat "," (List.map (fun (m, _) -> string_of_msg_spec m) msgs))))
+    @ [ "The check assumes the environment takes inferred boundary messages." ]
+
+let warn_inferred_boundary (pool : interface_pool_def ast_node) members = function
+  | [] -> ()
+  | ((first, first_member) :: _) as boundary ->
+      let span = match List.find_opt (fun (m : interface_mem_def ast_node) ->
+          m.d.inf_mem_id = first_member) pool.d.interface_members with
+        | Some m -> m.span
+        | None -> pool.span in
+      let example = match pool.d.pool_channels with
+        | c :: _ -> Printf.sprintf " (e.g. `%s.%s`)" c.d.endpoint_left first.msg
+        | [] -> "" in
+      Except.warn (
+        [ Text (Printf.sprintf "pool `%s` has inferred boundary messages: no member takes their other side"
+            pool.d.pool_id);
+          codespan_local span ]
+        @ List.map (fun e -> Note (describe_endpoint e)) (boundary_by_endpoint members boundary)
+        @ [ Note "the check assumes the environment takes a boundary message whenever it is asked";
+            Help (Printf.sprintf "to make a message internal, use an endpoint declared in the pool%s; its channel class then fixes the pool's messages" example) ])
 
 let write_automaton_dot category name automaton =
   DebugLog.file category name (fun out ->
@@ -103,12 +179,14 @@ let build_members message_sets session_ids verbose =
     write_automaton_dot "type_automata" (member_id ^ ".dot") automaton;
     { member_id; automaton; messages; progress_ids = [member_id] }) session_ids
 
-let compose verbose name inputs =
-  let all_messages, internal_messages = List.fold_left
+(* [closed] messages are internal even when only one input mentions them. *)
+let compose ?(closed = MsgSet.empty) verbose name inputs =
+  let all_messages, shared_messages = List.fold_left
     (fun (seen, shared) input ->
       (MsgSet.union seen input.messages,
        MsgSet.union shared (MsgSet.inter seen input.messages)))
     (MsgSet.empty, MsgSet.empty) inputs in
+  let internal_messages = MsgSet.union shared_messages (MsgSet.inter closed all_messages) in
   let boundary_messages = MsgSet.diff all_messages internal_messages in
   let automata = List.map (fun input -> input.member_id, input.automaton) inputs in
   let product = unified_product verbose automata boundary_messages internal_messages in
@@ -146,12 +224,15 @@ let explain_result ~silent name (game : SessionGame2.game_result) =
   (game.compatible, message)
 
 (* A residual is itself an input, retaining every original progress obligation. *)
-let check_compatibility_multiparty ?(silent = false) inputs pool_id verbose =
+(* [open_messages] may be taken outside [inputs]; all other messages are internal. *)
+let check_compatibility_multiparty ?(silent = false) ?(open_messages = MsgSet.empty) inputs pool_id verbose =
   if inputs = [] then
     raise (TypeError [Text ("pool `" ^ pool_id ^ "` has no members")]);
   let progress_ids = List.concat_map (fun input -> input.progress_ids) inputs in
   let t0 = Unix.gettimeofday () in
-  let product, internal_messages, boundary_messages = compose (verbose && not silent) pool_id inputs in
+  let all_messages = List.fold_left (fun acc input -> MsgSet.union acc input.messages) MsgSet.empty inputs in
+  let closed = MsgSet.diff all_messages open_messages in
+  let product, internal_messages, boundary_messages = compose ~closed (verbose && not silent) pool_id inputs in
   if verbose && silent then print_automaton_counts product stderr;
   let t1 = Unix.gettimeofday () in
   let arena = SessionGame2.build_arena pool_id product in
