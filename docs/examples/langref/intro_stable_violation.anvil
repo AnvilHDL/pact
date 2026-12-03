@@ -1,0 +1,13 @@
+// Introduction, rejected: `r` changes while `x` must still be valid.
+proc intro_stable_violation () {
+    reg r : logic[8];
+    reg r2 : logic[8];
+    reg r3 : logic[8];
+    loop {
+        let x = *r;
+        set r2 := x >>
+        cycle 2 >>
+        set r := 8'd1 >>
+        set r3 := x
+    }
+}

@@ -1,0 +1,15 @@
+// Introduction: a recursive thread accepts a new request every two cycles.
+chan req_ch {
+    left req : (logic[8]@#1)
+}
+
+proc intro_pipeline (e : left req_ch) {
+    reg out : logic[8];
+    recursive {
+        let req = recv e.req >>
+        {
+            set out := req
+        };
+        cycle 2 >> recurse
+    }
+}

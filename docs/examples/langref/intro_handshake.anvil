@@ -1,0 +1,40 @@
+// Introduction: a client and a server exchange a request and an acknowledgement.
+chan req_ch {
+    left req : (logic[8]@#1),
+    right ack : (logic@#1)
+}
+
+interface client_intfc (ep : right req_ch) = ep.req ; ep.ack ; #1
+interface server_intfc (ep : left req_ch) = ep.req ; #1 ; ep.ack ; #1
+
+proc client (client_intfc) {
+    reg n : logic[8];
+    loop {
+        send ep.req(*n) >>
+        let ok = recv ep.ack >>
+        set n := *n + 8'd1
+    }
+}
+
+proc server (server_intfc) {
+    reg last : logic[8];
+    loop {
+        let r = recv ep.req >>
+        set last := r >>
+        send ep.ack(1'b1) >>
+        cycle 1
+    }
+}
+
+pool handshake_pool {
+    c_ep -- s_ep : req_ch;
+    c : client_intfc(c_ep),
+    s : server_intfc(s_ep)
+}
+
+proc top () {
+    pool p : handshake_pool;
+    spawn client[p.c];
+    spawn server[p.s];
+    loop { cycle 1 }
+}

@@ -1,0 +1,12 @@
+// Introduction: `x` is used twice, two cycles apart, so `r` must stay stable in between.
+proc intro_stable () {
+    reg r : logic[8];
+    reg r2 : logic[8];
+    reg r3 : logic[8];
+    loop {
+        let x = *r;
+        set r2 := x >>
+        cycle 2 >>
+        set r3 := x
+    }
+}
