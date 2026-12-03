@@ -1,0 +1,11 @@
+// Lexical conventions: each interface is written with Unicode symbols, then with their ASCII equivalents.
+chan req_ch {
+    left req : (logic@#1),
+    left cancel : (logic@#1)
+}
+
+interface offer_u (ep : left req_ch) = ⨁(#ep.req : #1, #ep.cancel : #2, *) ; #1
+interface offer_a (ep : left req_ch) = ^(#ep.req : #1, #ep.cancel : #2, *) ; #1
+
+interface many_u (ep[4] : left req_ch) = ∀ (i ∈ [0..3]) ∏ { ep[i].req ; #1 }
+interface many_a (ep[4] : left req_ch) = forall (i : [0..3]) || { ep[i].req ; #1 }

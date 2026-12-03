@@ -4,13 +4,17 @@ chan req_ch {
     right ack : (logic@#1)
 }
 
-interface client_intfc (ep : right req_ch) = ep.req ; ep.ack ; #1
-interface server_intfc (ep : left req_ch) = ep.req ; #1 ; ep.ack ; #1
+interface client_intfc (ep : right req_ch) =
+    ep.req ; #1 ; ep.ack ; #1
+
+interface server_intfc (ep : left req_ch) =
+    ep.req ; #1 ; ep.ack ; #1
 
 proc client (client_intfc) {
     reg n : logic[8];
     loop {
         send ep.req(*n) >>
+        cycle 1 >>
         let ok = recv ep.ack >>
         set n := *n + 8'd1
     }
