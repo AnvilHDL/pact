@@ -104,11 +104,10 @@
 %token <string>HEX_LITERAL  (* hexadecimal literal *)
 %token <string>STR_LITERAL
 %nonassoc PREC_NAMED_TYPE
-%right LEFT_ABRACK RIGHT_ABRACK LEFT_ABRACK_EQ RIGHT_ABRACK_EQ
 %right DOUBLE_GT SEMICOLON
 %right KEYWORD_LET KEYWORD_SET
 %left DOUBLE_AND DOUBLE_OR
-%left EXCL_EQ DOUBLE_EQ
+%left EXCL_EQ DOUBLE_EQ LEFT_ABRACK RIGHT_ABRACK LEFT_ABRACK_EQ RIGHT_ABRACK_EQ
 %left XOR AND OR PLUS FAIR_PLUS MINUS
 %left SHL SHR
 %left ASTERISK
@@ -863,6 +862,9 @@ expr:
   { Lang.Concat components }
 | LEFT_ABRACK; LEFT_PAREN; expr = node(expr); RIGHT_PAREN; DOUBLE_COLON; dtype = data_type; RIGHT_ABRACK
   { Lang.Cast (expr, dtype) }
+| LEFT_ABRACK; LEFT_PAREN; expr = node(expr); RIGHT_PAREN; DOUBLE_COLON;
+  typename = IDENT; LEFT_ABRACK; compile_params = separated_list(COMMA, param_value); DOUBLE_GT
+  { Lang.Cast (expr, `Named (typename, compile_params)) }
 | LEFT_BRACE; e = expr; RIGHT_BRACE
   { e }
 | KEYWORD_MATCH; e = node(expr); LEFT_BRACE; match_arm_list = separated_list(COMMA, match_arm); RIGHT_BRACE

@@ -1,0 +1,29 @@
+struct instr {
+    op : logic[2],
+    a : logic[8]
+}
+
+proc expr_ops () {
+    reg r : logic[8];
+    reg arr : logic[4][8];
+    reg s : instr;
+    loop {
+        set r := 8'd200;
+        set arr[2] := 8'd7;
+        set s.a := 8'd9 >>
+        let x = *r;
+        let sum = x + 8'd100;
+        let prod = 8'd3 * 8'd5;
+        let sh = x shr 8'd2;
+        let lo = x[0 +: 4];
+        let bit = x[7];
+        let any = |x;
+        let all = &x;
+        let c = #{2'b01, 4'b1010};
+        let w : logic[4] = <(x)::logic[4]>;
+        let hit = x in {8'd1, 8'd200};
+        let lt = x < 8'd201 && ~(x == 8'd0);
+        dprint "%d %d %d %d %d %d %d %b %d %d %d %d %d" (sum, prod, sh, lo, bit, any, all, c, w, hit, lt, *arr[2], *s.a) >>
+        dfinish
+    }
+}

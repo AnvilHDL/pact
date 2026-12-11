@@ -1,0 +1,34 @@
+chan data_ch {
+    left data : (logic[8]@#1)
+}
+
+proc producer (ep : right data_ch) {
+    reg n : logic[8];
+    loop {
+        send ep.data(*n) >>
+        set n := *n + 8'd1 >>
+        cycle 2
+    }
+}
+
+proc poller (ep : left data_ch) {
+    reg cyc : logic[8];
+    loop {
+        try x = irecv ep.data {
+            dprint "got %d at %d" (x, *cyc)
+        } else {
+            dprint "nothing at %d" (*cyc)
+        } >>
+        cycle 1
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}
+
+proc expr_try () {
+    chan le -- ri : data_ch;
+    spawn producer(ri);
+    spawn poller(le);
+    loop { cycle 1 }
+}
