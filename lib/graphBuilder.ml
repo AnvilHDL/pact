@@ -111,6 +111,41 @@ let unknown_value (graph : event_graph) (ci : cunit_info) (ctx : build_context) 
   in
   raise (EventGraphError msg)
 
+(* Infers the parameters of a struct type from the types of its field values. *)
+let infer_record_params (ci : cunit_info) (td : type_def) (fields : (identifier * data_type) list) span : param_value list =
+  let bindings = Hashtbl.create 4 in
+  let is_param kind name = List.exists (fun (p : param) -> p.param_name = name && p.param_ty = kind) td.params in
+  let rec unify (decl : data_type) (actual : data_type) =
+    match decl, actual with
+    | `Named (p, []), _ when is_param TypeParam p ->
+      if not (Hashtbl.mem bindings p) then Hashtbl.add bindings p (TypeParamValue actual)
+    | `Array (d, n), `Array (a, ParamEnv.Concrete k) ->
+      (match n with
+       | ParamEnv.Param p when is_param IntParam p ->
+         if not (Hashtbl.mem bindings p) then Hashtbl.add bindings p (IntParamValue k)
+       | _ -> ());
+      unify d a
+    | `Tuple ds, `Tuple acts when List.length ds = List.length acts -> List.iter2 unify ds acts
+    | _ -> ()
+  in
+  (match td.body with
+   | `Record decl_fields ->
+     List.iter (fun {d = (name, decl); _} ->
+       match List.assoc_opt name fields with
+       | Some actual -> unify decl (DTypeCheck.normalize ci.typedefs ci.macro_defs actual)
+       | None -> ()) (List.rev decl_fields)
+   | _ -> ());
+  List.map (fun (p : param) ->
+    match Hashtbl.find_opt bindings p.param_name with
+    | Some v -> v
+    | None ->
+      raise (Except.TypeError [
+        Text (Printf.sprintf "cannot infer parameter `%s` of `%s` from the field values" p.param_name td.name);
+        Label (None, span, "in this struct value");
+        Help "cast a field value whose type mentions the parameter, e.g. `<(value) :: logic[4]>`"
+      ])
+  ) td.params
+
 let side_name = function Left -> "left" | Right -> "right"
 
 (* Joins names as "`a`, `b` and `c`". *)
@@ -1640,22 +1675,27 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     )
   | Record (record_ty_name, field_exprs, None) ->
     (
-      match TypedefMap.data_type_name_resolve ci.typedefs @@ `Named (record_ty_name, []) with
-      | Some (`Record record_fields) ->
+      match TypedefMap.find_opt record_ty_name ci.typedefs with
+      | Some ({body = `Record raw_fields; _} as tdef) ->
         (
-          match Utils.list_match_reorder (List.map (fun f -> fst f.d) record_fields) field_exprs with
+          match Utils.list_match_reorder (List.map (fun f -> fst f.d) raw_fields) field_exprs with
           | Some expr_reordered ->
-            let tds = List.map2 (fun {d = (field_name, expected_dtype); _} e' ->
-              let td = construct_graphIR graph ci ctx e' in
+            let built = List.map (fun e' -> (e', construct_graphIR graph ci ctx e')) expr_reordered in
+            let params = if tdef.params = [] then [] else
+              infer_record_params ci tdef (List.map2 (fun f (_, td) -> (fst f.d, td.ld.dtype)) raw_fields built) e.span in
+            let record_fields = match TypedefMap.data_type_name_resolve ci.typedefs (`Named (record_ty_name, params)) with
+              | Some (`Record fs) -> fs
+              | _ -> raise (event_graph_error_default "Invalid record type name!" e.span) in
+            let tds = List.map2 (fun {d = (field_name, expected_dtype); _} ((e', td) : expr_node * node_data) ->
               let err_string = DTypeCheck.fmt_record_field field_name in
               check_dtype err_string (Some expected_dtype) td.ld.dtype e'.span ci.weak_typecasts ci.typedefs ci.macro_defs;
               (e', td)
-            ) record_fields expr_reordered in
+            ) record_fields built in
             let ws = List.rev_map (fun ((e', td) : expr_node * node_data) ->
               unwrap_or_err "Invalid value in record field" e'.span td.ld.w) tds in
             let (wires', w) = WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs ws graph.wires in
             graph.wires <- wires';
-            List.map (fun (_, td) -> td.ld) tds |> Typing.merged_data graph (Some w) (`Named (record_ty_name, [])) ctx.current
+            List.map (fun (_, td) -> td.ld) tds |> Typing.merged_data graph (Some w) (`Named (record_ty_name, params)) ctx.current
           | _ -> raise (event_graph_error_default "Invalid record type value!" e.span)
         )
       | _ -> raise (event_graph_error_default "Invalid record type name!" e.span)
@@ -1663,11 +1703,14 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
   | Record (record_ty_name, field_exprs, Some field_base) ->
       (* record update *)
       let td_base = construct_graphIR graph ci ctx field_base in
+      let record_ty = match td_base.ld.dtype with
+        | `Named (n, ps) when n = record_ty_name -> `Named (n, ps)
+        | _ -> `Named (record_ty_name, []) in
       let tds = List.map (fun (field_ident, e') -> (field_ident, e', construct_graphIR graph ci ctx e')) field_exprs in
       let updates =
         (* bruteforce *)
         List.map (fun (field_ident, _e', td) ->
-          match TypedefMap.data_type_indirect ci.typedefs ci.macro_defs (`Named (record_ty_name, [])) field_ident with
+          match TypedefMap.data_type_indirect ci.typedefs ci.macro_defs record_ty field_ident with
           | None -> 
             let err_string = Printf.sprintf "In record update: Invalid field %s for record type %s" field_ident record_ty_name in
              raise (event_graph_error_default err_string e.span)
@@ -1675,7 +1718,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         ) tds in
       let (wires', w) = WireCollection.add_update graph.thread_id ci.typedefs (Option.get td_base.ld.w) updates graph.wires in
       graph.wires <- wires';
-      Typing.merged_data graph (Some w) (`Named (record_ty_name, [])) ctx.current (td_base.ld::(List.map (fun (_, _, td) -> td.ld) tds))
+      Typing.merged_data graph (Some w) record_ty ctx.current (td_base.ld::(List.map (fun (_, _, td) -> td.ld) tds))
   | Construct (cstr_spec, cstr_expr_opt) ->
     (
       match TypedefMap.data_type_name_resolve ci.typedefs @@ `Named (cstr_spec.variant_ty_name, []) with
@@ -1686,8 +1729,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
           match e_dtype_opt, cstr_expr_opt with
           | Some e_dtype, Some cstr_expr ->
             let td = construct_graphIR graph ci ctx cstr_expr in
-            (* if td.dtype <> e_dtype then
-              raise (Except.TypeError [Text ("In variant construction: Invalid data type for " ^ cstr_spec.variant ^ ": expected " ^ (string_of_data_type e_dtype) ^ " got " ^ (string_of_data_type td.dtype)); Except.codespan_local e.span]); *)
+            check_dtype (DTypeCheck.fmt_variant cstr_spec.variant_ty_name cstr_spec.variant) (Some e_dtype) td.ld.dtype cstr_expr.span ci.weak_typecasts ci.typedefs ci.macro_defs;
             let w = unwrap_or_err "Invalid value in variant construction" cstr_expr.span td.ld.w in
             let tag_size = variant_tag_size variant_val
             and data_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs e_dtype
@@ -1774,4 +1816,10 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     ctx.current.is_recurse <- true;
     Typing.create_recurse_td rec_event ctx.current.id
 
-  | Tuple _ -> raise (event_graph_error_default "Unimplemented expression!" e.span)
+  | Tuple comps ->
+    (* Components are concatenated with the first one in the most significant bits. *)
+    let tds = List.map (construct_graphIR graph ci ctx) comps in
+    let ws = List.map2 (fun (c : expr_node) td -> unwrap_or_err "Invalid value in tuple" c.span td.ld.w) comps tds in
+    let (wires', w) = WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs ws graph.wires in
+    graph.wires <- wires';
+    Typing.merged_data graph (Some w) (`Tuple (List.map (fun td -> td.ld.dtype) tds)) ctx.current (List.map (fun td -> td.ld) tds)

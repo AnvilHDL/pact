@@ -23,6 +23,7 @@ proc values () {
         let bit = 1'b1;
         let byte = 8'hff;
         let bits = [1'b0, 1'b1, 1'b1, 1'b0];
+        let pair = (byte, bit);
         let i = instr::{op = opcode::Add; a = 8'd1; b = 8'd2};
         let j = instr::{i with op = opcode::Sub};
         set r := j;

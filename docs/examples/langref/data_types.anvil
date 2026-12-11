@@ -1,0 +1,45 @@
+const WIDTH = 4;
+
+type word = logic[8];
+
+struct pair<t : type> {
+    first : t,
+    second : t
+}
+
+struct counter<n : int> {
+    value : logic[n],
+    next : logic[n + 1]
+}
+
+enum state logic[2] {
+    Idle = 2'd0,
+    Busy = 2'd1,
+    Done = 2'd3
+}
+
+enum packet {
+    Data(word),
+    Split(logic[4], logic[4]),
+    Empty
+}
+
+proc data_types () {
+    reg w : word;
+    reg p : pair<word>;
+    reg c : counter<4>;
+    reg s : state;
+    reg pk : packet;
+    reg grid : logic[3][2];
+    reg t : (word, logic);
+    reg wide : logic[WIDTH * 2];
+    loop {
+        set w := <(8'd7)::word>;
+        set p := pair::{first = *w; second = *w};
+        set s := state::Busy;
+        set pk := packet::Split((4'd1, 4'd2));
+        set t := (*w, 1'b1);
+        set grid[1] := 2'b10 >>
+        dprint "%d %d %d" (*p.second, *grid[1], *s)
+    }
+}

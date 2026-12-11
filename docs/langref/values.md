@@ -28,6 +28,16 @@ set q := [i, j];
 
 Here, `i` and `j` are values of the struct type `instr`, and `q` is a register of type `instr[2]`.
 
+#### Tuples
+
+A *tuple* packs values of possibly different data types. A tuple literal is written as a comma-separated list of at least two expressions enclosed in parentheses:
+
+```
+(v1, v2, ..., vn)
+```
+
+For example, `(byte, bit)` constructs a tuple of data type `(logic[8], logic)`. The components are concatenated with the first component in the most significant bits.
+
 #### Unit
 
 The *unit* value `()` represents the absence of data. It has the data type `()` and a width of zero bits.
@@ -104,5 +114,7 @@ enum result {
 ```
 
 The associated value is specified in parentheses after the variant name. For example, `result::Ok(8'd3)` constructs a value with the variant `Ok` carrying the value `8'd3`, while `result::Err` constructs a value with the variant `Err` carrying no data.
+
+A variant that carries several values takes a tuple, as in `packet::Split((4'd1, 4'd2))`, where `Split` is declared with `Split(logic[4], logic[4])`.
 
 See [values.anvil](../examples/langref/values.anvil) for the complete example.

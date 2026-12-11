@@ -786,6 +786,7 @@ let rec string_of_expr (e : expr) : string =
   | Indirect (e', field) -> operand e' ^ "." ^ field
   | Call (f, args) -> "call " ^ f ^ "(" ^ list args ^ ")"
   | Tuple [] -> "()"
+  | Tuple l -> "(" ^ list l ^ ")"
   | _ -> "..."
 
 and string_of_lvalue (lv : lvalue) : string =

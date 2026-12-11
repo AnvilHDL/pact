@@ -871,6 +871,9 @@ expr:
   { Lang.Read reg_id }
 | constructor_spec = constructor_spec; e = ioption(node(expr_in_parenthese))
   { Lang.Construct (constructor_spec, e) }
+| constructor_spec = constructor_spec; LEFT_PAREN; first = node(expr); COMMA;
+  rest = separated_nonempty_list(COMMA, node(expr)); RIGHT_PAREN
+  { ParserHelper.constructor_many_args constructor_spec (first::rest) {Lang.st = $startpos; Lang.ed = $endpos} }
 | record_name = IDENT; DOUBLE_COLON; LEFT_BRACE;
   base = node(expr); KEYWORD_WITH;
   record_fields = separated_nonempty_list(SEMICOLON, record_field_constr);

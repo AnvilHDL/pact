@@ -7,6 +7,7 @@ let empty : t = Utils.StringMap.empty
 
 let add (type_def : type_def) (type_defs : t) : t =
   Utils.StringMap.add type_def.name type_def type_defs
+let find_opt name (type_defs : t) = Utils.StringMap.find_opt name type_defs
 let of_list typedef_list =
   List.to_seq typedef_list |> Seq.map (fun (x : type_def) -> (x.name, x))
     |> Utils.StringMap.of_seq

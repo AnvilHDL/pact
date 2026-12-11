@@ -1,6 +1,31 @@
 open ParamEnv
 open Lang
 
+(* Substitutes int parameters in a size expression, folding it once closed. *)
+let concretise_size_expr int_env pe =
+  let rec subst pe =
+    match pe with
+    | PE_Int _ -> pe
+    | PE_Id id -> (match concretise_and_get int_env (Param id) with Some n -> PE_Int n | None -> pe)
+    | PE_Add (a, b) -> PE_Add (subst a, subst b)
+    | PE_Sub (a, b) -> PE_Sub (subst a, subst b)
+    | PE_Mul (a, b) -> PE_Mul (subst a, subst b)
+    | PE_Div (a, b) -> PE_Div (subst a, subst b)
+  in
+  let rec eval pe =
+    match pe with
+    | PE_Int n -> Some n
+    | PE_Id _ -> None
+    | PE_Add (a, b) -> Option.bind (eval a) (fun x -> Option.map (fun y -> x + y) (eval b))
+    | PE_Sub (a, b) -> Option.bind (eval a) (fun x -> Option.map (fun y -> x - y) (eval b))
+    | PE_Mul (a, b) -> Option.bind (eval a) (fun x -> Option.map (fun y -> x * y) (eval b))
+    | PE_Div (a, b) -> Option.bind (eval a) (fun x -> Option.bind (eval b) (fun y -> if y = 0 then None else Some (x / y)))
+  in
+  let pe' = subst pe in
+  match eval pe' with
+  | Some n -> Concrete n
+  | None -> Expr pe'
+
 let rec concretise_params int_env type_env params =
   List.map (fun p ->
     match p with
@@ -22,7 +47,9 @@ and concretise_dtype_params int_env type_env (dtype : data_type) : data_type =
   match dtype with
   | `Array (v, n) ->
     let base_type = concretise_dtype_params int_env type_env v in
-    let size = Option.value (concretise int_env n) ~default:n in
+    let size = match n with
+      | Expr pe -> concretise_size_expr int_env pe
+      | _ -> Option.value (concretise int_env n) ~default:n in
     `Array (base_type, size)
   | `Named (ident, params) ->
     if params = [] then

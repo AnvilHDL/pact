@@ -17,11 +17,25 @@ module DTypeCheck = struct
   let fmt_binop op = Printf.sprintf "in `%s`" (binop_symbol op)
   let fmt_send (msg_spec : message_specifier) = Printf.sprintf "in message `%s.%s`" msg_spec.endpoint msg_spec.msg
   let fmt_record_field field_name = Printf.sprintf "for field `%s`" field_name
+  let fmt_variant ty variant = Printf.sprintf "for the data of `%s::%s`" ty variant
   let fmt_let_binding ident = Printf.sprintf "for `%s`" ident
   let fmt_let = "in `let`"
 
+  (* Replaces array sizes by their values so equal sizes compare equal. *)
+  let rec normalize typedefs macro_defs (dtype : data_type) : data_type =
+    match dtype with
+    | `Array (t, n) ->
+      let n' = try ParamEnv.Concrete (TypedefMap.data_type_size typedefs macro_defs (`Array (`Logic, n))) with _ -> n in
+      `Array (normalize typedefs macro_defs t, n')
+    | `Named (id, ps) ->
+      `Named (id, List.map (function
+        | TypeParamValue t -> TypeParamValue (normalize typedefs macro_defs t)
+        | p -> p) ps)
+    | `Tuple ts -> `Tuple (List.map (normalize typedefs macro_defs) ts)
+    | _ -> dtype
+
   let check ~typedefs ~macro_defs ~context ~label ~expected ~got ~span ~weak_mode =
-    if expected = got then
+    if expected = got || normalize typedefs macro_defs expected = normalize typedefs macro_defs got then
       ()
     else
       let exp_s = string_of_data_type expected and got_s = string_of_data_type got in

@@ -98,6 +98,15 @@ let xoffer_order (name : string) (selector : string) (span : code_span) =
       Note "`rotate` tries the arms in turn, starting from the one the selector names; `tree` picks among them like a binary-tree round-robin arbiter";
       Help (Printf.sprintf "write `xoffer rotate %s { ... }` or `xoffer tree %s { ... }`, or leave the order out to rotate" selector selector)])
 
+(* A constructor applied to several values instead of one tuple. *)
+let constructor_many_args (cs : constructor_spec) (args : expr_node list) (span : code_span) =
+  let ctor = cs.variant_ty_name ^ "::" ^ cs.variant in
+  raise (Except.TypeError [
+    Text (Printf.sprintf "`%s` takes one value, but %d were given" ctor (List.length args));
+    Label (None, span, "the values are separated by commas");
+    Note "a variant that carries several values carries them as one tuple";
+    Help (Printf.sprintf "pass the values as a tuple: `%s(%s)`" ctor (string_of_expr (Tuple args)))])
+
 (* A case of an offer match that names neither messages nor [_]. *)
 let bad_offer_match_case (id : string) (span : code_span) =
   raise (Except.TypeError [
