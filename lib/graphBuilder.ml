@@ -1706,7 +1706,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
               WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs [w_pad; w; w_tag] wires'
             end in
             graph.wires <- wires';
-            {ld = { td.ld with w = Some new_w }}
+            {ld = { td.ld with w = Some new_w; dtype = `Named (cstr_spec.variant_ty_name, []) }}
           | None, None ->
             let tag_size = variant_tag_size variant_val
             and tot_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs variant_val
