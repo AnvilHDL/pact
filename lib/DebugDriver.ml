@@ -278,7 +278,7 @@ let profile_compatibility_checks _out config =
       | Except.TypeError msg ->
         let err_msg = List.filter_map (fun x -> match x with Except.Text msg -> Some msg | _ -> None) msg |> String.concat "; " in
         (false, err_msg, 0, 0, 0, 0.0, 0.0)
-      | Failure msg -> (false, msg, 0, 0, 0, 0.0, 0.0)
+      | Failure msg | SessionFastCompat.Incompatible msg -> (false, msg, 0, 0, 0, 0.0, 0.0)
     in
     
     let end_time = Unix.gettimeofday () in

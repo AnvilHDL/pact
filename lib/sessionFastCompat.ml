@@ -11,6 +11,9 @@ type product_step =
   | Edges of (int list * LabelSet.t * bool * bool * bool * bool) list * int
   | DeadEnd of bool list
 
+(* The members cannot go on together: the design is at fault, not the compiler. *)
+exception Incompatible of string
+
 let create_product ?(silent = false) (session_ids: (((session_type ast_node)*identifier) list))  (verbose : bool) (_name : identifier)  =
   let automata_ids_list = List.map (fun (st_node, intf_id) ->
     let auto = build_automaton (Some intf_id) st_node.d st_node.span in
@@ -509,6 +512,45 @@ let create_product ?(silent = false) (session_ids: (((session_type ast_node)*ide
       )
 
   in
+  (* Says why the members are stuck in [current_states]. Names the message when a member
+     takes part in it without waiting while no other member is ready for it. *)
+  let explain_dead_end current_states has_delay =
+    let actions (t : transition) =
+      List.filter_map (function Action m -> Some m | _ -> None) (LabelSet.elements t.label) in
+    let quoted m = "`" ^ Lang.string_of_msg_spec m ^ "`" in
+    let outgoing = List.mapi get_outgoing_transitions current_states in
+    let others idx xs = List.filteri (fun j _ -> j <> idx) xs in
+    let missed idx ts =
+      let offered = List.concat_map (List.concat_map actions) (others idx outgoing) in
+      let groups = List.map actions ts in
+      let never_waits (t : transition) =
+        not t.is_conditional
+        && not (LabelSet.exists (function Delay | OptionDelay _ -> true | _ -> false) t.label) in
+      let unmet = List.map (List.filter (fun m -> not (List.mem m offered))) groups in
+      if List.nth has_delay idx || ts = [] || not (List.for_all never_waits ts)
+         || List.mem [] unmet then None
+      else
+        let msgs = List.sort_uniq compare_msg_spec (List.concat unmet) in
+        let partners =
+          List.filter_map (fun ((auto : TypeAutomaton.t), id) ->
+            if List.exists (fun t -> List.exists (fun m -> List.mem m msgs) (actions t)) auto.transitions
+            then Some ("`" ^ id ^ "`") else None)
+            (others idx automata_ids_list) in
+        let uses =
+          List.sort_uniq compare groups
+          |> List.map (fun g -> String.concat " and " (List.map quoted g))
+          |> String.concat " or " in
+        let not_ready = match partners with
+          | [] -> "no other member takes part in it"
+          | [id] -> id ^ " is not ready for it"
+          | ids -> String.concat " and " ids ^ " are not ready for it" in
+        Some (Printf.sprintf "`%s` uses %s without waiting, in a cycle where %s."
+          (snd automata_ids.(idx)) uses not_ready)
+    in
+    match List.filter_map Fun.id (List.mapi missed outgoing) with
+    | [] -> "the members reach a point where they cannot go on together."
+    | reasons -> String.concat " " reasons
+  in
   (* Add one state's results to the product, in the order the sequential search did. *)
   let commit current_states result =
     let prod_state_id = get_product_state current_states in
@@ -545,8 +587,8 @@ let create_product ?(silent = false) (session_ids: (((session_type ast_node)*ide
     | Ok (DeadEnd has_delay) ->
             flush_edges ();
             let trace = collect_dead_ends_paths prod_auto [prod_state_id] in
-            let trace = Printf.sprintf "Dead-end trace leading to product state %d:\n%s\n" prod_state_id (List.hd trace|> snd) in
-            let summary = Printf.sprintf "No compatible transitions found from product state %d corresponding to states %s" prod_state_id (String.concat "," (List.map string_of_int current_states)) in
+            let trace = Printf.sprintf "Dead-end trace leading to product state %d:\n%s" prod_state_id (String.trim (List.hd trace |> snd)) in
+            let summary = explain_dead_end current_states has_delay in
             let details = Buffer.create 256 in
             Buffer.add_string details "State Map : Product state -> Component states\n";
             Hashtbl.iter (fun states prod_state_id ->
@@ -560,7 +602,7 @@ let create_product ?(silent = false) (session_ids: (((session_type ast_node)*ide
             DebugLog.text "compat" (_name ^ "_failure.log") (Buffer.contents details);
             DebugLog.file "product" (_name ^ "_incompatible.dot") (print_automaton_dot prod_auto);
             let msg = SessionGame2.explain_trace ~silent _name summary (Some trace) in
-            raise (Failure msg)
+            raise (Incompatible msg)
   in
   WorkerPool.with_pool (fun pool ->
   while not (Queue.is_empty worklist) do
@@ -634,7 +676,9 @@ let check_compatibility_multiparty ?(silent = false)
 
 
     let t0 = Unix.gettimeofday () in
-    let prod_auto = create_product ~silent session_ids verbose pool_id in
+    match create_product ~silent session_ids verbose pool_id with
+    | exception Incompatible msg -> (false, msg)
+    | prod_auto ->
     let t1 = Unix.gettimeofday () in
     if verbose then
       CliOutput.counts stderr "Product" pool_id
