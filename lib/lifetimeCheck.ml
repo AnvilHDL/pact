@@ -701,11 +701,18 @@ let lifetime_check ?(name = "thread") (_config : Config.compile_config) (ci : cu
                       Note (Printf.sprintf "%s is declared `%s`, so this side must perform it %s without waiting for the other side"
                         (quote_msg msg_spec) declared (every gap))
                     ] else [
-                      Text (Printf.sprintf "%s can happen more than %s after %s"
-                        (quote_msg msg_spec) (EventGraphOps.cycles_phrase gap) (quote_msg rel_spec));
+                      (if gap = 0 then
+                        Text (Printf.sprintf "%s can happen after the cycle of %s" (quote_msg msg_spec) (quote_msg rel_spec))
+                      else
+                        Text (Printf.sprintf "%s can happen more than %s after %s"
+                          (quote_msg msg_spec) (EventGraphOps.cycles_phrase gap) (quote_msg rel_spec)));
                       Label (None, sa.span, Printf.sprintf "after this %s, %s can take %s" (describe_msg_use sa.d) (quote_msg msg_spec) (at_most actual));
-                      Note (Printf.sprintf "%s is declared `%s`, so it must happen %s after %s"
-                        (quote_msg msg_spec) declared (EventGraphOps.cycles_phrase gap) (quote_msg rel_spec))
+                      (if gap = 0 then
+                        Note (Printf.sprintf "%s is declared `%s`, so it must happen in the same cycle as %s"
+                          (quote_msg msg_spec) declared (quote_msg rel_spec))
+                      else
+                        Note (Printf.sprintf "%s is declared `%s`, so it must happen %s after %s"
+                          (quote_msg msg_spec) declared (EventGraphOps.cycles_phrase gap) (quote_msg rel_spec)))
                     ]
                   in
                   let unbounded =

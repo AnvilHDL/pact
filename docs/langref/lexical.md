@@ -27,9 +27,9 @@ call      chan      const     cycle     dfinish   dprint    dyn       else
 enum      eternal   extern    F         fair      forall    func      generate
 generate_seq        if        import    in        int       interface irecv
 isend     left      let       logic     loop      match     not       offer
-pool      probe     proc      protocol  ready     rec       recurse   recursive
-recv      reg       right     send      set       shl       shr       spawn
-struct    try       type      void      with      xoffer
+pool      probe     proc      ready     rec       recurse   recursive recv
+reg       right     send      set       shl       shr       spawn     struct
+try       type      void      with      xoffer
 ```
 
 The keyword `F` is a single uppercase letter; `f` remains an ordinary identifier.

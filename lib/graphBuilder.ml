@@ -1322,9 +1322,14 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
          Help "remove the `#` arm"])
      | _ -> ());
     check_offer_arm_kinds "offer" offer_arms;
-    (* Blocking arms are lowered as instantaneous; keep the ports they had. *)
-    if offer_construct_kind offer_arms = Blocking then
+    (* Blocking arms are lowered as instantaneous but fit either handshake. *)
+    if offer_construct_kind offer_arms = Blocking then begin
       HandshakeResolve.mark_protocol_agnostic e.span;
+      List.iter (fun (arm, _) ->
+        match offer_atoms_of_arm arm with
+        | [OfferRecv (_, rp)] -> HandshakeResolve.mark_offered_recv e.span rp.recv_msg_spec
+        | _ -> ()) offer_arms
+    end;
     let offer_arms, retry_var =
       match desugar_blocking_offer e.span offer_arms with
       | Some (arms, x) -> (arms, Some x)

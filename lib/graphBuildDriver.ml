@@ -117,7 +117,7 @@ let build_proc (config : Config.compile_config) sched module_name param_values
 
   match proc.body with
   | Native body ->
-    let msg_collection = MessageCollection.create body.channels
+    let msg_collection = MessageCollection.create ~macro_defs:ci'.macro_defs body.channels
                                       proc.args body.spawns ci.channel_classes proc.params param_values in
     let size = DataTypeCheck.DTypeCheck.size ci.typedefs ci.macro_defs in
     List.iter (fun (reg : reg_def ast_node) -> ignore (size reg.span reg.d.d_type)) body.regs;
@@ -129,24 +129,6 @@ let build_proc (config : Config.compile_config) sched module_name param_values
       let module_name = BuildScheduler.add_proc_task sched ci.file_name s.span s.d.proc s.d.compile_params in
       (module_name, s)
     ) body.spawns in
-      let endpoint_collection = List.map (fun (p:endpoint_def ast_node) -> (p.d.name, p.d.channel_class)) proc.args in
-      let channel_local_sty = List.map (fun p -> (match (MessageCollection.lookup_channel_class ci.channel_classes (snd p)) with Some c -> c.local_sty | None -> None))endpoint_collection in
-
-      let protocol_list =
-        List.map2 (fun (ep_name, _) (sty_opt: session_type ast_node option) ->
-          match sty_opt with
-          | Some sty -> Some (ep_name, sty) 
-          | None -> None
-        ) endpoint_collection channel_local_sty
-      in
-      let protocol_list_filtered = List.filter Option.is_some protocol_list |> List.map Option.get in
-      (* create hash table for fast lookup of endpoint name with protocol *)
-      let protocol_map = Hashtbl.create (List.length protocol_list_filtered) in
-      List.iter (fun (ep_name, proto) -> Hashtbl.add protocol_map ep_name proto) protocol_list_filtered;
-      List.iter (fun (ep_name, proto) ->
-        DebugLog.line "session_check" (module_name ^ "_protocols.log") "%s: %s"
-          ep_name (Lang.string_of_protocol proto.d)) protocol_list_filtered;
-      
       let proc_interface_protocol = Array.init (List.length body.threads) (fun i ->
         if i >= List.length proc.interface then None
         else let intf = List.nth proc.interface i in
@@ -184,7 +166,6 @@ let build_proc (config : Config.compile_config) sched module_name param_values
           is_general_recursive = false;
           thread_codespan = e.span;
           comb = false;
-          protocols = protocol_map;
           interface_protocol =  protocol;
         } in
         let g = build_thread config ci GraphBuilder.construct_graphIR graph e module_name in
@@ -194,7 +175,7 @@ let build_proc (config : Config.compile_config) sched module_name param_values
         threads = proc_threads; messages = msg_collection;
         proc_body = proc.body; spawns = List.map (fun (ident, spawn) -> (ident, spawn)) spawns}
     | Extern (extern_mod, _extern_body) ->
-      let msg_collection = MessageCollection.create [] proc.args [] ci.channel_classes [] [] in
+      let msg_collection = MessageCollection.create ~macro_defs:ci'.macro_defs [] proc.args [] ci.channel_classes [] [] in
       {name = module_name; extern_module = Some extern_mod; threads = [];
         messages = msg_collection;
         proc_body = proc.body; spawns = []}

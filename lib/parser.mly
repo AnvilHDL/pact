@@ -10,7 +10,6 @@
 %token COLON                (* : *)
 %token DOUBLE_COLON         (* :: *)
 %token KEYWORD_FUNCTION    (* func *)
-%token KEYWORD_PROTOCOL    (* protocol *)
 %token KEYWORD_CALL                (* call *)
 %token SHARP                (* # *)
 %token EQUAL                (* = *)
@@ -577,32 +576,26 @@ field_def:
 
 // For channel declaration for each pair of process
 channel_class_def:
-| KEYWORD_CHAN; ident = IDENT; LEFT_BRACE; messages = separated_list(COMMA, message_def); prog_cont=progress_contract?;RIGHT_BRACE
+| KEYWORD_CHAN; ident = IDENT; LEFT_BRACE; messages = separated_list(COMMA, message_def); RIGHT_BRACE
   {
     {
       name = ident;
       messages = messages;
       params = [];
   span = {st = $startpos; ed = $endpos};
-  local_sty = match prog_cont with Some(p) -> Some p | None -> None
     } : Lang.channel_class_def
   }
 | KEYWORD_CHAN; ident = IDENT; LEFT_ABRACK; params = separated_list(COMMA, param_def); RIGHT_ABRACK;
-  LEFT_BRACE; messages = separated_list(COMMA, message_def);prog_cont=progress_contract?; RIGHT_BRACE
+  LEFT_BRACE; messages = separated_list(COMMA, message_def); RIGHT_BRACE
   {
     {
       name = ident;
       messages = messages;
       params = params;
   span = {st = $startpos; ed = $endpos};
-  local_sty = match prog_cont with Some(p) -> Some p | None -> None
     } : Lang.channel_class_def
   }
 ;
-progress_contract:
-| KEYWORD_PROTOCOL; DOUBLE_COLON; prog_type = node(local_session_type);
-  { prog_type }
-
 
 //For passing the list of channels that are nessacary to communicate with the instantiation of the process
 proc_def_arg_list:
@@ -1111,7 +1104,7 @@ message_def:
       send_sync = send_sync_mode;
       recv_sync = recv_sync_mode;
       handshake_mode = None;
-      sig_types = data;
+      sig_types = ParserHelper.message_payload ident data {st = $startpos(data); ed = $endpos(data)};
       span = {st = $startpos; ed = $endpos}
     } : Lang.message_def
   }
@@ -1124,7 +1117,7 @@ DOUBLE_LEFT_ABRACK;
       send_sync = Lang.Dynamic;
       recv_sync = Lang.Dynamic;
       handshake_mode = Some Lang.ValidReady;
-      sig_types = data;
+      sig_types = ParserHelper.message_payload ident data {st = $startpos(data); ed = $endpos(data)};
       span = {st = $startpos; ed = $endpos}
     } : Lang.message_def
   }
@@ -1137,7 +1130,7 @@ DOUBLE_GT;
       send_sync = Lang.Dynamic;
       recv_sync = Lang.Dynamic;
       handshake_mode = Some Lang.ValidAck;
-      sig_types = data;
+      sig_types = ParserHelper.message_payload ident data {st = $startpos(data); ed = $endpos(data)};
       span = {st = $startpos; ed = $endpos}
     } : Lang.message_def
   }
@@ -1283,7 +1276,8 @@ timestamp_chan_local:
 | msg = IDENT
   { `Message_with_offset (msg, 0, true) }
 | msg = IDENT; k = plus_minus; n = INT
-  { `Message_with_offset (msg, n, k) }
+  { if not k then ParserHelper.negative_lifetime_offset msg n {st = $startpos; ed = $endpos};
+    `Message_with_offset (msg, n, k) }
 | KEYWORD_ETERNAL
   { `Eternal }
 ;

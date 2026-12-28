@@ -107,6 +107,35 @@ let constructor_many_args (cs : constructor_spec) (args : expr_node list) (span 
     Note "a variant that carries several values carries them as one tuple";
     Help (Printf.sprintf "pass the values as a tuple: `%s(%s)`" ctor (string_of_expr (Tuple args)))])
 
+(* A message carries exactly one value; several are written as one tuple. *)
+let message_payload (msg : string) (data : sig_type_chan_local list) (span : code_span) =
+  match data with
+  | [_] -> data
+  | [] ->
+    raise (Except.TypeError [
+      Text (Printf.sprintf "message `%s` has no data type" msg);
+      Label (None, span, "expected a data type and a lifetime");
+      Help (Printf.sprintf "write `%s : (void@#1)` for a message that carries no value" msg)])
+  | (first : sig_type_chan_local) :: _ ->
+    let ty = string_of_data_type (`Tuple (List.map (fun (t : sig_type_chan_local) -> t.dtype) data)) in
+    let lt = match first.lifetime.e with
+      | `Cycles n -> Printf.sprintf "#%d" n
+      | `Message_with_offset (m, 0, _) -> m
+      | `Message_with_offset (m, n, _) -> Printf.sprintf "%s + %d" m n
+      | `Eternal -> "eternal" in
+    raise (Except.TypeError [
+      Text (Printf.sprintf "message `%s` carries one value, but %d were given" msg (List.length data));
+      Label (None, span, "the values are separated by commas");
+      Note "a message that carries several values carries them as one tuple";
+      Help (Printf.sprintf "declare a tuple type: `%s : (%s@%s)`" msg ty lt)])
+
+(* Lifetimes end at or after a message, never before it. *)
+let negative_lifetime_offset (msg : string) (n : int) (span : code_span) =
+  raise (Except.TypeError [
+    Text "a lifetime cannot end before a message";
+    Label (None, span, Printf.sprintf "`%s - %d` ends %d cycle%s before `%s`" msg n n (if n = 1 then "" else "s") msg);
+    Help (Printf.sprintf "write `%s` or `%s + n`" msg msg)])
+
 (* A case of an offer match that names neither messages nor [_]. *)
 let bad_offer_match_case (id : string) (span : code_span) =
   raise (Except.TypeError [

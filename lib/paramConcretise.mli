@@ -11,4 +11,4 @@ val concretise_dtype : string -> Lang.param list -> Lang.param_value list -> Lan
 (** Concretise message. *)
 val concretise_message : string -> Lang.param list -> Lang.param_value list -> Lang.message_def -> Lang.message_def
 
-val concretise_array_dimm : string -> Lang.param list -> Lang.param_value list -> Lang.array_dimensions -> Lang.array_dimm_concrete
+val concretise_array_dimm : ?macro_defs:Lang.macro_def list -> string -> Lang.param list -> Lang.param_value list -> Lang.array_dimensions -> Lang.array_dimm_concrete

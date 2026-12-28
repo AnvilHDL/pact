@@ -2,7 +2,6 @@ chan local_ch{
     left req : (logic@#1),
     right ack : (logic@#1),
     right reset : (logic@#1)
-    protocol :: (ep.req ; ep.ack)
 }
 
 

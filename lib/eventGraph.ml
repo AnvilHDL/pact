@@ -201,7 +201,6 @@ and event_graph = {
   thread_codespan : Lang.code_span;
   mutable is_general_recursive : bool; (** is this a general recursive graph? *)
   mutable comb : bool;
-  mutable protocols : (string, (Lang.session_type Lang.ast_node)) Hashtbl.t;
   interface_protocol : Lang.session_type Lang.ast_node option;
 }
 

@@ -330,7 +330,7 @@ The expressions `isend ep.m(e)` and `irecv ep.m` specify *instantaneous* message
 
 Unlike blocking message exchanges, an instantaneous message exchange must take place in the clock cycle in which the expression starts. Communication safety requires the corresponding receiver or sender to participate in that cycle.
 
-The compiler checks this requirement when checking the compatibility of components composed in a pool, as described in [Pools](pools.md).
+The compiler checks this requirement when checking the compatibility of components composed in a pool.
 
 For example, consider a process that sends a message in every clock cycle:
 

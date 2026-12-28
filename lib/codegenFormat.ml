@@ -161,6 +161,10 @@ module Endpoint = struct
 
   let canonicalize_endpoint_name (endpoint_name : identifier) (g : event_graph) : identifier =
     let base = base_name endpoint_name in
+    match MessageCollection.lookup_endpoint g.messages endpoint_name with
+    (* An element of a local channel array is named after its left end. *)
+    | Some {dir = Right; opp = Some opp; _} when base <> endpoint_name -> opp
+    | _ ->
     match MessageCollection.lookup_endpoint g.messages base with
     | Some endpoint_local -> 
         let index_suffix = extract_index endpoint_name in
