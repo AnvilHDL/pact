@@ -678,7 +678,14 @@ let codegen_next config printer (graphs : EventGraph.event_graph_collection)
             EventStateFormatter.format_current g.thread_id join_node.id
           in
           let pending = Printf.sprintf "(|%s)" selected_q in
-          let selected idx root = select_join_arm_taken g.thread_id e.id idx root in
+          (* Whether every arm takes at least one cycle. The join then reads only
+             the recorded selection. *)
+          let recorded =
+            List.for_all (fun ((root : EventGraph.event), (node : EventGraph.event)) ->
+              let dist = GraphAnalysis.events_pred_min_dist node in
+              root.id < Array.length dist && dist.(root.id) >= 1) join_arms
+          in
+          let selected idx root = select_join_arm_taken ~recorded g.thread_id e.id idx root in
           let any_selected =
             if width = 0 then
               "1'b0"
@@ -1012,7 +1019,14 @@ let codegen_sustained_actions (config : Config.compile_config) printer (graphs :
     let print_recv ?attempt_cond kind activated msg =
         let msg_def = lookup_msg_def msg |> Option.get in
         ignore kind;
+        (* The parent Choice drives ready for the messages its arm offers. *)
+        let select_valid_ready_recv =
+          match e.source with
+          | `Select (_, offered) -> List.mem msg offered
+          | _ -> false
+        in
         match CodegenPort.site_reverse_signal ~mode:(mode_of msg) msg_def with
+        | Some CodegenPort.UsesReady when select_valid_ready_recv -> ()
         | Some CodegenPort.UsesReady ->
           insert_to recv_or_assigns
             (CodegenFormat.format_msg_ready_signal_name (CodegenFormat.canonicalize_endpoint_name msg.endpoint g) msg.msg)
@@ -1031,9 +1045,8 @@ let codegen_sustained_actions (config : Config.compile_config) printer (graphs :
         CodegenPort.site_reverse_signal ~mode:(mode_of msg) msg_def = Some CodegenPort.UsesAck in
       ignore kind;
       let has_valid_port = CodegenPort.message_has_valid_port msg_def in
-      (* The parent Choice drives valid for the messages its arm offers; reusing
-         an ack-gated Select root here recreates a valid/ack combinational loop.
-         Other messages sent once the arm is taken drive their own valid. *)
+      (* The parent Choice drives valid for the messages its arm offers. Other
+         messages sent once the arm is taken drive their own valid. *)
       let select_valid_ack_send =
         uses_ack
         && (match e.source with
