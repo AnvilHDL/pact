@@ -12,6 +12,11 @@ struct counter<n : int> {
     next : logic[n + 1]
 }
 
+enum option<t : type> {
+    Some(t),
+    None
+}
+
 enum state logic[2] {
     Idle = 2'd0,
     Busy = 2'd1,
@@ -33,13 +38,16 @@ proc data_types () {
     reg grid : logic[3][2];
     reg t : (word, logic);
     reg wide : logic[WIDTH * 2];
+    reg o : option<word>;
     loop {
         set w := <(8'd7)::word>;
         set p := pair::{first = *w; second = *w};
         set s := state::Busy;
         set pk := packet::Split((4'd1, 4'd2));
         set t := (*w, 1'b1);
-        set grid[1] := 2'b10 >>
-        dprint "%d %d %d" (*p.second, *grid[1], *s)
+        set grid[1] := 2'b10;
+        set o := option::None >>
+        let v = option::Some(*w);
+        dprint "%d %d %d %d" (*p.second, *grid[1], *s, v)
     }
 }

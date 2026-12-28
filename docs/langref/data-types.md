@@ -161,4 +161,22 @@ set p := pair::{first = *w; second = *w};
 
 Since `*w` has data type `word`, the struct literal has data type `pair<word>`.
 
+The parameters of an enum type are inferred from the expected data type or from the data carried by the variant. Consider the following enum definition:
+
+```
+enum option<t : type> {
+    Some(t),
+    None
+}
+```
+
+When an enum value is assigned to a register, bound by a `let` with an explicit data type, sent as a message, or explicitly cast, its parameters are determined by the expected data type. Otherwise, its parameters are inferred from the data types of the values carried by the variant.
+
+```
+set o := option::None >>
+let v = option::Some(*w);
+```
+
+Here, the data type of `option::None` is determined by the data type `option<word>` of the register `o`. The data type of `option::Some(*w)` is inferred to be `option<word>` since `*w` has data type `word`.
+
 See [data_types.anvil](../examples/langref/data_types.anvil) for the complete example.

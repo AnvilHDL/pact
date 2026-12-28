@@ -1,6 +1,7 @@
 (** Picks each message's single reverse handshake port ([ack] or [ready]) from
     its use sites, per process. An [irecv] gives valid/ready, an [isend] gives
-    valid/ack, and a [>>]/[<<] annotation overrides both. *)
+    valid/ack, and a [>>]/[<<] annotation overrides both. A [recv] offered by
+    an [offer] prefers valid/ready, so the offer raises [ready] up front. *)
 
 open Lang
 
@@ -16,6 +17,14 @@ let exclusive_offer_spans : (Lang.code_span, unit) Hashtbl.t = Hashtbl.create 16
 
 let mark_exclusive_offer (span : Lang.code_span) =
   Hashtbl.replace exclusive_offer_spans span ()
+
+(* Blocking receives that are an [offer] arm of their own. An arm of several
+   messages is left out: raising [ready] for one before the others arrive
+   would drop it. *)
+let offered_recvs : (Lang.code_span * Lang.message_specifier, unit) Hashtbl.t = Hashtbl.create 16
+
+let mark_offered_recv (span : Lang.code_span) (msg : Lang.message_specifier) =
+  Hashtbl.replace offered_recvs (span, msg) ()
 
 (* (canonical endpoint name, message name) within one process. *)
 module Key = struct
@@ -46,6 +55,9 @@ let demanded_mode (u : use) : handshake_modes option =
   | Instant, true -> Some ValidReady
   | Instant, false -> Some ValidAck
   | Blocking, _ -> None
+
+let prefers_ready msg_name (u : use) =
+  Hashtbl.mem offered_recvs (u.use_span, {endpoint = u.use_endpoint; msg = msg_name})
 
 let string_of_use (u : use) =
   match u.use_kind, u.use_is_recv with
@@ -138,7 +150,7 @@ let resolve_key msg_name (uses : use list) (declared : handshake_modes option) =
             (if plain.use_is_recv then "recv" else "send") (string_of_use plain)))])
      | Some _, None -> ValidReady
      | None, Some _ -> ValidAck
-     | None, None -> ValidAck)
+     | None, None -> if List.exists (prefers_ready msg_name) uses then ValidReady else ValidAck)
 
 (** Resolve every message used by [pg], keyed by (endpoint, message). *)
 let resolve_proc (channel_classes : channel_class_def list) (pg : EventGraph.proc_graph)

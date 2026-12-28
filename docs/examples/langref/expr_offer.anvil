@@ -1,0 +1,91 @@
+chan data_ch {
+    left data : (logic[8]@#1)
+}
+
+proc fast (ep : right data_ch) {
+    reg n : logic[8];
+    loop {
+        send ep.data(*n) >>
+        set n := *n + 8'd1
+    }
+}
+
+proc slow (ep : right data_ch) {
+    reg n : logic[8];
+    loop {
+        send ep.data(*n) >>
+        set n := *n + 8'd1 >>
+        cycle 2
+    }
+}
+
+proc merger (a : left data_ch, b : left data_ch) {
+    reg cyc : logic[8];
+    loop {
+        offer {
+            x = irecv a.data => dprint "a %d at %d" (x, *cyc),
+            y = irecv b.data => dprint "b %d at %d" (y, *cyc)
+        } match {
+            a.data => dprint "only a" (),
+            b.data => dprint "only b" (),
+            {a.data, b.data} => dprint "both" (),
+            _ => dprint "none at %d" (*cyc)
+        } >>
+        cycle 1
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}
+
+proc pairer (a : left data_ch, b : left data_ch) {
+    reg cyc : logic[8];
+    loop {
+        offer {
+            { x = irecv a.data; y = irecv b.data } => dprint "pair %d %d at %d" (x, y, *cyc)
+        } else {
+            dprint "no pair at %d" (*cyc)
+        } >>
+        cycle 1
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}
+
+proc arbiter (a : left data_ch, b : left data_ch) {
+    reg cyc : logic[8];
+    reg turn : logic;
+    loop {
+        let sel = *turn;
+        fair xoffer sel {
+            x = irecv a.data => dprint "arb a %d at %d" (x, *cyc),
+            y = irecv b.data => dprint "arb b %d at %d" (y, *cyc)
+        } else {
+            dprint "arb idle at %d" (*cyc)
+        } >>
+        set turn := ~*turn
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}
+
+proc expr_offer () {
+    chan a_le -- a_ri : data_ch;
+    chan b_le -- b_ri : data_ch;
+    chan c_le -- c_ri : data_ch;
+    chan d_le -- d_ri : data_ch;
+    chan e_le -- e_ri : data_ch;
+    chan f_le -- f_ri : data_ch;
+    spawn fast(a_ri);
+    spawn slow(b_ri);
+    spawn merger(a_le, b_le);
+    spawn fast(c_ri);
+    spawn slow(d_ri);
+    spawn pairer(c_le, d_le);
+    spawn fast(e_ri);
+    spawn slow(f_ri);
+    spawn arbiter(e_le, f_le);
+    loop { cycle 1 }
+}

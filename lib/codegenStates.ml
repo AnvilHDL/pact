@@ -721,13 +721,13 @@ let codegen_next config printer (graphs : EventGraph.event_graph_collection)
               selected_n
               idx
             |> print_line;
-            Printf.sprintf "if (((%s ? 1'b0 : %s[%d]) || (%s && (!%s || %s))) && %s) %s[%d] = 1'b1;"
+            (* When the join fires, an arm ending now belongs to this round, not
+               to one that starts in the same cycle. *)
+            Printf.sprintf "if (!%s && (%s[%d] || %s) && %s) %s[%d] = 1'b1;"
               cn
               selected_q
               idx
               root_current
-              cn
-              pending
               join_current
               done_n
               idx
@@ -1031,12 +1031,13 @@ let codegen_sustained_actions (config : Config.compile_config) printer (graphs :
         CodegenPort.site_reverse_signal ~mode:(mode_of msg) msg_def = Some CodegenPort.UsesAck in
       ignore kind;
       let has_valid_port = CodegenPort.message_has_valid_port msg_def in
-      (* The parent Choice drives valid for offer sends; reusing an ack-gated
-         Select root here recreates a valid/ack combinational loop. *)
+      (* The parent Choice drives valid for the messages its arm offers; reusing
+         an ack-gated Select root here recreates a valid/ack combinational loop.
+         Other messages sent once the arm is taken drive their own valid. *)
       let select_valid_ack_send =
         uses_ack
         && (match e.source with
-            | `Select _ -> true
+            | `Select (_, offered) -> List.mem msg offered
             | _ -> false)
       in
       let valid_cond =

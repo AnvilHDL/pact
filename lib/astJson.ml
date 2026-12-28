@@ -414,7 +414,7 @@ and offerings_text (arms : offering_session_type list) : string =
     | Some c -> action_text o.trigger ^ " : " ^ session_text c) arms)
 
 (** Nodes for the session-type names within [within], linked to their definitions. *)
-let session_refs sc ~endpoints ?protocol_class (refs : session_ref list) (within : Lang.code_span) : json =
+let session_refs sc ~endpoints (refs : session_ref list) (within : Lang.code_span) : json =
   let refs = List.filter (function
     | SessionMsgRef (_, s) | SessionVarRef (_, s) | SessionBinderRef (_, s, _) -> span_within s within) refs
   in
@@ -430,10 +430,7 @@ let session_refs sc ~endpoints ?protocol_class (refs : session_ref list) (within
   list (fun r ->
     match r with
     | SessionMsgRef (ms, span) ->
-      let defs = match protocol_class with
-        | Some cls -> find_message sc cls ms.msg |> Option.map (fun (m : message_def) -> m.span) |> Option.to_list
-        | None -> message_defs { sc with endpoints } ms
-      in
+      let defs = message_defs { sc with endpoints } ms in
       node ~defs span (kind "session_message" [("endpoint", str ms.endpoint); ("msg", str ms.msg)])
     | SessionVarRef (id, span) ->
       node ~defs:(innermost_binder id span) span (kind "session_var" [("var", str id)])
@@ -663,17 +660,12 @@ let message_def (m : message_def) =
     ("handshake", opt (fun h -> str (match h with ValidAck -> "valid_ack" | ValidReady -> "valid_ready")) m.handshake_mode);
   ]
 
-let channel_class_def sc refs (cc : channel_class_def) =
+let channel_class_def (cc : channel_class_def) =
   kind "channel_class_def" [
     ("name", str cc.name);
     ("messages", list message_def cc.messages);
     ("params", list param cc.params);
     ("span", code_span cc.span);
-    ("protocol", opt (fun (p : Lang.session_type ast_node) ->
-       kind "protocol" [
-         ("session_type", node p.span (session_type p.d));
-         ("refs", session_refs sc ~endpoints:SM.empty ~protocol_class:cc.name refs p.span)])
-       cc.local_sty);
   ]
 
 let type_def (t : type_def) =
@@ -851,7 +843,7 @@ let compilation_unit ?ptype sc (c : compilation_unit) =
   kind "compilation_unit" [
     ("schema", str schema_version);
     ("file_name", opt str c.cunit_file_name);
-    ("channel_classes", list (channel_class_def sc c.session_refs) c.channel_classes);
+    ("channel_classes", list channel_class_def c.channel_classes);
     ("type_defs", list type_def c.type_defs);
     ("macro_defs", list macro_def c.macro_defs);
     ("func_defs", list (func_def sc) c.func_defs);

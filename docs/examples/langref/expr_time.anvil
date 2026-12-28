@@ -1,0 +1,32 @@
+proc expr_time () {
+    reg cyc : logic[8];
+    reg n : logic[4];
+    loop {
+        dprint "a %d" (*cyc) >>
+        generate (i : 0, 2, 1) {
+            dprint "par %d at %d" (i, *cyc)
+        } >>
+        cycle 1 >>
+        generate_seq (i : 0, 4, 2) {
+            dprint "seq %d at %d" (i, *cyc) >> cycle 1
+        } >>
+        set n := 4'd0 >>
+        rec count {
+            if *n == 4'd2 {
+                dprint "rec done at %d" (*cyc)
+            } else {
+                set n := *n + 4'd1 >> recurse count
+            }
+        } >>
+        let v = if *cyc > 8'd3 { 8'd1 } else { 8'd2 };
+        let m = match *n {
+            4'd2 => 8'd20,
+            _ => 8'd99
+        };
+        dprint "v %d m %d at %d" (v, m, *cyc) >>
+        dfinish
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}

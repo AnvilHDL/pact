@@ -39,7 +39,7 @@ let message_sync_mode_allowed = function
 | Dependent (_, n) -> n >= 0
 | Dynamic -> true
 
-let create (channels : channel_def ast_node list)
+let create ?(macro_defs : macro_def list = []) (channels : channel_def ast_node list)
            (args : endpoint_def ast_node list)
            (spawns : spawn_def ast_node list)
            (channel_classes : channel_class_def list)
@@ -89,7 +89,7 @@ let create (channels : channel_def ast_node list)
     else 
       let n' = Option.get chan.n_instances in
       let n = Except.with_span span (fun () ->
-        ParamConcretise.concretise_array_dimm chan.channel_class proc_params param_values n') in
+        ParamConcretise.concretise_array_dimm ~macro_defs chan.channel_class proc_params param_values n') in
       let left_nm_list = create_endpoint_array_string n [chan.endpoint_left] in
       let right_nm_list = create_endpoint_array_string n [chan.endpoint_right] in
       assert (List.length left_nm_list = List.length right_nm_list);
@@ -135,7 +135,7 @@ let create (channels : channel_def ast_node list)
     | Some num ->
         (* let num_instances = in *)
         let num_instances = Except.with_span span (fun () ->
-          ParamConcretise.concretise_array_dimm ep.name proc_params param_values num) in
+          ParamConcretise.concretise_array_dimm ~macro_defs ep.name proc_params param_values num) in
         let size_instances = get_size_instances num_instances in
         if size_instances <= 0 then
           raise (Except.TypeError [

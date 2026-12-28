@@ -17,7 +17,6 @@ let token_of_terminal : type a. a I.terminal -> Parser.token option = function
   | I.T_COLON -> Some Parser.COLON
   | I.T_DOUBLE_COLON -> Some Parser.DOUBLE_COLON
   | I.T_KEYWORD_FUNCTION -> Some Parser.KEYWORD_FUNCTION
-  | I.T_KEYWORD_PROTOCOL -> Some Parser.KEYWORD_PROTOCOL
   | I.T_KEYWORD_CALL -> Some Parser.KEYWORD_CALL
   | I.T_SHARP -> Some Parser.SHARP
   | I.T_EQUAL -> Some Parser.EQUAL
@@ -124,7 +123,6 @@ let spelling : Parser.token -> string option = function
   | Parser.COLON -> Some ":"
   | Parser.DOUBLE_COLON -> Some "::"
   | Parser.KEYWORD_FUNCTION -> Some "func"
-  | Parser.KEYWORD_PROTOCOL -> Some "protocol"
   | Parser.KEYWORD_CALL -> Some "call"
   | Parser.SHARP -> Some "#"
   | Parser.EQUAL -> Some "="

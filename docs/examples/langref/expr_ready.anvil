@@ -1,0 +1,64 @@
+chan data_ch {
+    left data : (logic[8]@#1)
+}
+
+proc streamer (ep : right data_ch) {
+    reg n : logic[8];
+    loop {
+        isend ep.data(*n) >>
+        set n := *n + 8'd1
+    }
+}
+
+proc sink (ep : left data_ch) {
+    reg cyc : logic[8];
+    loop {
+        let x = irecv ep.data >>
+        dprint "sink %d at %d" (x, *cyc) >>
+        cycle 1
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}
+
+proc sometimes (ep : right data_ch) {
+    reg n : logic[8];
+    reg turn : logic;
+    loop {
+        fair if *turn {
+            send ep.data(*n)
+        } else {
+            cycle 1
+        } >>
+        set n := *n + 8'd1;
+        set turn := ~*turn
+    }
+}
+
+proc watcher (ep : left data_ch) {
+    reg cyc : logic[8];
+    loop {
+        let v = ready ep.data;
+        if v {
+            let x = recv ep.data >>
+            dprint "watch %d at %d" (x, *cyc)
+        } else {
+            dprint "watch idle at %d" (*cyc)
+        } >>
+        cycle 1
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}
+
+proc expr_ready () {
+    chan a_le -- a_ri : data_ch;
+    chan b_le -- b_ri : data_ch;
+    spawn streamer(a_ri);
+    spawn sink(a_le);
+    spawn sometimes(b_ri);
+    spawn watcher(b_le);
+    loop { cycle 1 }
+}

@@ -1,0 +1,64 @@
+chan simple_ch<T : type, W : int> {
+    left  req : (T@req),
+    right res : (logic[W]@#1) @dyn - @#1
+}
+
+chan inc_ch {
+    left  req : (logic[8]@#1) @dyn - @#1,
+    right res : (logic[8]@#1) @#req - @#req
+}
+
+chan stream_ch {
+    left data : (logic[8]@#1) <<
+}
+
+proc incrementer (ep : left inc_ch) {
+    loop {
+        let x = recv ep.req >>
+        send ep.res(x + 8'd1) >>
+        cycle 1
+    }
+}
+
+proc client (ep : right inc_ch) {
+    reg n : logic[8];
+    loop {
+        send ep.req(*n) >>
+        let y = recv ep.res >>
+        dprint "%d -> %d" (*n, y) >>
+        set n := y
+    }
+}
+
+proc producer (ep : right stream_ch) {
+    reg n : logic[8];
+    loop {
+        send ep.data(*n) >>
+        set n := *n + 8'd1
+    }
+}
+
+proc consumer (ep : left stream_ch) {
+    loop {
+        let x = irecv ep.data >>
+        dprint "data %d" (x) >>
+        cycle 1
+    }
+}
+
+proc channels () {
+    chan ep_le -- ep_ri : simple_ch<logic[8], 1>;
+    chan le -- ri : inc_ch;
+    chan arr_le -- arr_ri : inc_ch[2];
+    chan s_le -- s_ri : stream_ch;
+    spawn incrementer(le);
+    spawn client(ri);
+    spawn incrementer(arr_le[1]);
+    spawn client(arr_ri[1]);
+    spawn producer(s_ri);
+    spawn consumer(s_le);
+    loop {
+        cycle 4 >>
+        dfinish
+    }
+}

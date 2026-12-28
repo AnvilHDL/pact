@@ -103,7 +103,6 @@ cunit: KEYWORD_CHAN IDENT LEFT_BRACE KEYWORD_LEFT IDENT COLON LEFT_PAREN RIGHT_P
 
 expected a message definition after `,`
 help: a message starts with its direction, `left` or `right`, e.g. `left req : (logic[8]@#1)`
-help: `protocol :: ...` follows the last message without a `,`
 
 cunit: KEYWORD_CHAN IDENT LEFT_BRACE KEYWORD_LEFT IDENT COLON LEFT_PAREN RIGHT_PAREN XOR
 

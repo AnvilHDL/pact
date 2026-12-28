@@ -111,8 +111,8 @@ let unknown_value (graph : event_graph) (ci : cunit_info) (ctx : build_context) 
   in
   raise (EventGraphError msg)
 
-(* Infers the parameters of a struct type from the types of its field values. *)
-let infer_record_params (ci : cunit_info) (td : type_def) (fields : (identifier * data_type) list) span : param_value list =
+(* Infers the parameters of a type from pairs of declared and actual data types. *)
+let infer_params (ci : cunit_info) (td : type_def) (pairs : (data_type * data_type) list) ~what span : param_value list =
   let bindings = Hashtbl.create 4 in
   let is_param kind name = List.exists (fun (p : param) -> p.param_name = name && p.param_ty = kind) td.params in
   let rec unify (decl : data_type) (actual : data_type) =
@@ -128,23 +128,33 @@ let infer_record_params (ci : cunit_info) (td : type_def) (fields : (identifier 
     | `Tuple ds, `Tuple acts when List.length ds = List.length acts -> List.iter2 unify ds acts
     | _ -> ()
   in
-  (match td.body with
-   | `Record decl_fields ->
-     List.iter (fun {d = (name, decl); _} ->
-       match List.assoc_opt name fields with
-       | Some actual -> unify decl (DTypeCheck.normalize ci.typedefs ci.macro_defs actual)
-       | None -> ()) (List.rev decl_fields)
-   | _ -> ());
+  List.iter (fun (decl, actual) -> unify decl (DTypeCheck.normalize ci.typedefs ci.macro_defs actual)) pairs;
   List.map (fun (p : param) ->
     match Hashtbl.find_opt bindings p.param_name with
     | Some v -> v
     | None ->
       raise (Except.TypeError [
-        Text (Printf.sprintf "cannot infer parameter `%s` of `%s` from the field values" p.param_name td.name);
-        Label (None, span, "in this struct value");
-        Help "cast a field value whose type mentions the parameter, e.g. `<(value) :: logic[4]>`"
+        Text (Printf.sprintf "cannot infer parameter `%s` of `%s`" p.param_name td.name);
+        Label (None, span, what);
+        Help (Printf.sprintf "state the type, e.g. `let x : %s<...> = ...` or `<(...)::%s<...>>`" td.name td.name)
       ])
   ) td.params
+
+(* Infers the parameters of a struct type from the types of its field values. *)
+let infer_record_params (ci : cunit_info) (td : type_def) (fields : (identifier * data_type) list) span : param_value list =
+  let pairs = match td.body with
+    | `Record decl_fields ->
+      List.filter_map (fun {d = (name, decl); _} ->
+        Option.map (fun actual -> (decl, actual)) (List.assoc_opt name fields)) (List.rev decl_fields)
+    | _ -> [] in
+  infer_params ci td pairs ~what:"the field values do not determine it" span
+
+(* Expected type of the constructor expression about to be lowered, if known. *)
+let construct_hint : data_type option ref = ref None
+
+(* Passes the expected type to a constructor expression. *)
+let hint_construct (expected : data_type option) (e : expr_node) =
+  match e.d with Construct _ -> construct_hint := expected | _ -> ()
 
 let side_name = function Left -> "left" | Right -> "right"
 
@@ -573,8 +583,9 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     | OfferSend send_pack ->
         let msg = message_of graph ci send_pack.send_msg_spec e.span in
         check_direction graph ci send_pack.send_msg_spec msg Out e.span;
-        let td_data = construct_graphIR graph ci ctx_root send_pack.send_data in
         let msg_dtype = (List.hd msg.sig_types).dtype in
+        hint_construct (Some msg_dtype) send_pack.send_data;
+        let td_data = construct_graphIR graph ci ctx_root send_pack.send_data in
         let err_string = DTypeCheck.fmt_send send_pack.send_msg_spec in
         check_dtype err_string (Some msg_dtype) td_data.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
         let ntd = Typing.send_msg_data graph send_pack.send_msg_spec send_pack.send_handshake ctx_root.current in
@@ -727,8 +738,13 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       )
 
   | Assign (lval, e') ->
+    (* The target is resolved first only for a constructor, which needs its type. *)
+    let lvi_early = match e'.d with
+      | Construct _ -> Some (lvalue_info_of graph ci ctx e.span lval)
+      | _ -> None in
+    hint_construct (Option.map (fun l -> l.lval_dtype) lvi_early) e';
     let td = construct_graphIR graph ci ctx e' in
-    let lvi = lvalue_info_of graph ci ctx e.span lval in
+    let lvi = match lvi_early with Some l -> l | None -> lvalue_info_of graph ci ctx e.span lval in
     let err_string = DTypeCheck.fmt_assign lval in
     check_dtype err_string (Some lvi.lval_dtype) td.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
     ctx.current.actions <- (RegAssign (lvi, td.ld) |> tag_with_span e.span)::ctx.current.actions;
@@ -820,6 +836,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     (
       match e1.d with
       | Let (["_"], dtype, inner_e) ->
+        hint_construct dtype inner_e;
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let in
         check_dtype err_string dtype td1.ld.dtype e1.span ci.weak_typecasts ci.typedefs ci.macro_defs;
@@ -827,6 +844,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         let lt = Typing.lifetime_intersect graph td1.ld.lt td.ld.lt in
         {ld = {td.ld with lt}} (* forcing the bound value to be awaited *)
       | Let ([], dtype, inner_e) ->
+        hint_construct dtype inner_e;
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let in
         check_dtype err_string dtype td1.ld.dtype e1.span ci.weak_typecasts ci.typedefs ci.macro_defs;
@@ -834,7 +852,8 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         let lt = Typing.lifetime_intersect graph td1.ld.lt td.ld.lt in
         {ld = {td.ld with lt}} (* forcing the bound value to be awaited *)
       | Let ([ident], dtype, inner_e) ->
-          let td1 = construct_graphIR graph ci ctx inner_e in
+          hint_construct dtype inner_e;
+        let td1 = construct_graphIR graph ci ctx inner_e in
           let err_string = DTypeCheck.fmt_let_binding ident in
           check_dtype err_string dtype td1.ld.dtype e1.span ci.weak_typecasts ci.typedefs ci.macro_defs;
           let ctx' = BuildContext.add_binding ctx ident td1.ld e1.span in
@@ -862,18 +881,21 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     (
       match e1.d with
       | Let (["_"], dtype, inner_e) ->
+        hint_construct dtype inner_e;
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let in
         check_dtype err_string dtype td1.ld.dtype e1.span ci.weak_typecasts ci.typedefs ci.macro_defs;
         let ctx' = wait_for graph ctx td1 e1 e2 in
         construct_graphIR graph ci ctx' e2
       | Let ([], dtype, inner_e) ->
+        hint_construct dtype inner_e;
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let in
         check_dtype err_string dtype td1.ld.dtype e1.span ci.weak_typecasts ci.typedefs ci.macro_defs;
         let ctx' = wait_for graph ctx td1 e1 e2 in
         construct_graphIR graph ci ctx' e2
       | Let ([ident], dtype, inner_e) ->
+        hint_construct dtype inner_e;
         let td1 = construct_graphIR graph ci ctx inner_e in
         let err_string = DTypeCheck.fmt_let_binding ident in
         check_dtype err_string dtype td1.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
@@ -958,6 +980,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     (* data to send *)
     let msg = message_of graph ci send_pack.send_msg_spec e.span in
     check_direction graph ci send_pack.send_msg_spec msg Out e.span;
+    hint_construct (Some (List.hd msg.sig_types).dtype) send_pack.send_data;
     let td_send_data = construct_graphIR graph ci ctx send_pack.send_data in
     (* Runs before handshake resolution, so use the declared annotation. *)
     let wires, w_cond =
@@ -1167,6 +1190,7 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       | _ -> raise @@ event_graph_error_default "Invalid match expression (atleast one default case expected)!" e.span
     )
   | Cast (e', dtype) ->
+    hint_construct (Some dtype) e';
     let td = construct_graphIR graph ci ctx e' in
     let w = unwrap_or_err "Invalid value in cast" e'.span td.ld.w in
     let target_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs dtype in
@@ -1271,8 +1295,9 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
     let msg = message_of graph ci send_pack.send_msg_spec e.span in
     check_direction graph ci send_pack.send_msg_spec msg Out e.span;
     (* evaluates send pack to data *)
-    let td = construct_graphIR graph ci ctx send_pack.send_data in
     let msg_dtype = (List.hd msg.sig_types).dtype in
+    hint_construct (Some msg_dtype) send_pack.send_data;
+    let td = construct_graphIR graph ci ctx send_pack.send_data in
     let err_string = DTypeCheck.fmt_send send_pack.send_msg_spec in
     check_dtype err_string (Some msg_dtype) td.ld.dtype e.span ci.weak_typecasts ci.typedefs ci.macro_defs;
     let ntd = Typing.send_msg_data graph send_pack.send_msg_spec send_pack.send_handshake ctx.current in
@@ -1297,9 +1322,14 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
          Help "remove the `#` arm"])
      | _ -> ());
     check_offer_arm_kinds "offer" offer_arms;
-    (* Blocking arms are lowered as instantaneous; keep the ports they had. *)
-    if offer_construct_kind offer_arms = Blocking then
+    (* Blocking arms are lowered as instantaneous but fit either handshake. *)
+    if offer_construct_kind offer_arms = Blocking then begin
       HandshakeResolve.mark_protocol_agnostic e.span;
+      List.iter (fun (arm, _) ->
+        match offer_atoms_of_arm arm with
+        | [OfferRecv (_, rp)] -> HandshakeResolve.mark_offered_recv e.span rp.recv_msg_spec
+        | _ -> ()) offer_arms
+    end;
     let offer_arms, retry_var =
       match desugar_blocking_offer e.span offer_arms with
       | Some (arms, x) -> (arms, Some x)
@@ -1680,7 +1710,9 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
         (
           match Utils.list_match_reorder (List.map (fun f -> fst f.d) raw_fields) field_exprs with
           | Some expr_reordered ->
-            let built = List.map (fun e' -> (e', construct_graphIR graph ci ctx e')) expr_reordered in
+            let built = List.map2 (fun f e' ->
+              if tdef.params = [] then hint_construct (Some (snd f.d)) e';
+              (e', construct_graphIR graph ci ctx e')) raw_fields expr_reordered in
             let params = if tdef.params = [] then [] else
               infer_record_params ci tdef (List.map2 (fun f (_, td) -> (fst f.d, td.ld.dtype)) raw_fields built) e.span in
             let record_fields = match TypedefMap.data_type_name_resolve ci.typedefs (`Named (record_ty_name, params)) with
@@ -1720,54 +1752,86 @@ and construct_graphIR_untraced (graph : event_graph) (ci : cunit_info)
       graph.wires <- wires';
       Typing.merged_data graph (Some w) record_ty ctx.current (td_base.ld::(List.map (fun (_, _, td) -> td.ld) tds))
   | Construct (cstr_spec, cstr_expr_opt) ->
+    let hint = !construct_hint in
+    construct_hint := None;
+    let ty_name = cstr_spec.variant_ty_name in
+    let ctor = ty_name ^ "::" ^ cstr_spec.variant in
+    let tdef = match TypedefMap.find_opt ty_name ci.typedefs with
+      | Some ({body = `Variant _; _} as tdef) -> tdef
+      | _ -> raise (event_graph_error_default (Printf.sprintf "`%s` is not an enum type" ty_name) e.span) in
+    let raw_variants = match tdef.body with `Variant (_, vs) -> vs | _ -> [] in
+    let raw_variant = match List.find_opt (fun {d = (x, _, _); _} -> x = cstr_spec.variant) raw_variants with
+      | Some v -> v
+      | None ->
+        let names = List.map (fun {d = (x, _, _); _} -> (x, "variant")) raw_variants in
+        raise (EventGraphError (Except.Text (Printf.sprintf "enum `%s` has no variant `%s`" ty_name cstr_spec.variant)
+          :: Except.codespan_local e.span :: Except.did_you_mean cstr_spec.variant names)) in
+    let (_, raw_dtype_opt, _) = raw_variant.d in
+    (match raw_dtype_opt, cstr_expr_opt with
+     | Some dt, None ->
+       raise (EventGraphError [
+         Text (Printf.sprintf "`%s` carries a value of type `%s`, but none was given" ctor (string_of_data_type dt));
+         Except.codespan_local e.span;
+         Help (Printf.sprintf "write `%s(value)`" ctor)])
+     | None, Some arg ->
+       raise (EventGraphError [
+         Text (Printf.sprintf "`%s` carries no value, but one was given" ctor);
+         Except.codespan_local arg.span;
+         Help (Printf.sprintf "write `%s`" ctor)])
+     | _ -> ());
+    (* Parameters come from the expected type, or else from the carried value. *)
+    let (params, early_td) =
+      if tdef.params = [] then ([], None) else
+      match hint with
+      | Some (`Named (n, ps)) when n = ty_name && List.length ps = List.length tdef.params -> (ps, None)
+      | _ ->
+        match raw_dtype_opt, cstr_expr_opt with
+        | Some decl, Some arg ->
+          let td = construct_graphIR graph ci ctx arg in
+          (infer_params ci tdef [(decl, td.ld.dtype)] ~what:"the carried value does not determine it" e.span, Some td)
+        | _ -> (infer_params ci tdef [] ~what:"no value or expected type determines it" e.span, None)
+    in
+    let enum_ty = `Named (ty_name, params) in
+    let variant_val = match TypedefMap.data_type_name_resolve ci.typedefs enum_ty with
+      | Some (`Variant _ as v) -> v
+      | _ -> raise (event_graph_error_default "Invalid variant type name!" e.span) in
+    let e_dtype_opt = variant_lookup_dtype variant_val cstr_spec.variant in
+    let tag_size = variant_tag_size variant_val
+    and tot_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs variant_val
+    and var_idx = variant_lookup_index variant_val cstr_spec.variant
+      |> unwrap_or_err ("Invalid constructor: " ^ cstr_spec.variant) e.span in
+    let add_tag () = WireCollection.add_literal graph.thread_id ci.typedefs ci.macro_defs
+      (WithLength (tag_size, var_idx)) graph.wires in
     (
-      match TypedefMap.data_type_name_resolve ci.typedefs @@ `Named (cstr_spec.variant_ty_name, []) with
-      | Some (`Variant (dtype_opt, variants)) ->
-        let variant_val = `Variant (dtype_opt, variants) in
-        let e_dtype_opt = variant_lookup_dtype variant_val cstr_spec.variant in
-        (
-          match e_dtype_opt, cstr_expr_opt with
-          | Some e_dtype, Some cstr_expr ->
-            let td = construct_graphIR graph ci ctx cstr_expr in
-            check_dtype (DTypeCheck.fmt_variant cstr_spec.variant_ty_name cstr_spec.variant) (Some e_dtype) td.ld.dtype cstr_expr.span ci.weak_typecasts ci.typedefs ci.macro_defs;
-            let w = unwrap_or_err "Invalid value in variant construction" cstr_expr.span td.ld.w in
-            let tag_size = variant_tag_size variant_val
-            and data_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs e_dtype
-            and tot_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs variant_val
-            and var_idx = variant_lookup_index variant_val cstr_spec.variant
-              |> unwrap_or_err ("Invalid constructor: " ^ cstr_spec.variant) e.span in
-            let (wires', w_tag) = WireCollection.add_literal graph.thread_id ci.typedefs ci.macro_defs
-              (WithLength (tag_size, var_idx)) graph.wires in
-            let (wires', new_w) = if tot_size = tag_size + data_size then
-              (* no padding *)
-              WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs [w; w_tag] wires'
-            else begin
-              (* padding needed *)
-              let (wires', w_pad) = WireCollection.add_literal graph.thread_id ci.typedefs ci.macro_defs
-                (WithLength (tot_size - tag_size - data_size, 0)) wires' in
-              WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs [w_pad; w; w_tag] wires'
-            end in
-            graph.wires <- wires';
-            {ld = { td.ld with w = Some new_w; dtype = `Named (cstr_spec.variant_ty_name, []) }}
-          | None, None ->
-            let tag_size = variant_tag_size variant_val
-            and tot_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs variant_val
-            and var_idx = variant_lookup_index variant_val cstr_spec.variant
-              |> unwrap_or_err ("Invalid constructor: " ^ cstr_spec.variant) e.span in
-            let (wires', w_tag) = WireCollection.add_literal graph.thread_id ci.typedefs ci.macro_defs
-              (WithLength (tag_size, var_idx)) graph.wires in
-            let (wires', new_w) = if tot_size = tag_size then
-              (wires', w_tag)
-            else begin
-              let (wires', w_pad) = WireCollection.add_literal graph.thread_id ci.typedefs ci.macro_defs
-                (WithLength (tot_size - tag_size, 0)) wires' in
-              WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs [w_pad; w_tag] wires'
-            end in
-            graph.wires <- wires';
-            Typing.const_data graph (Some new_w)  (`Named (cstr_spec.variant_ty_name, [])) ctx.current
-          | _ -> raise (event_graph_error_default "Invalid variant construct expression!" e.span)
-        )
-      | _ -> raise (event_graph_error_default "Invalid variant type name!" e.span)
+      match e_dtype_opt, cstr_expr_opt with
+      | Some e_dtype, Some cstr_expr ->
+        let td = match early_td with
+          | Some td -> td
+          | None -> (hint_construct (Some e_dtype) cstr_expr; construct_graphIR graph ci ctx cstr_expr) in
+        let (wires', w_tag) = add_tag () in
+        check_dtype (DTypeCheck.fmt_variant ty_name cstr_spec.variant) (Some e_dtype) td.ld.dtype cstr_expr.span ci.weak_typecasts ci.typedefs ci.macro_defs;
+        let w = unwrap_or_err "Invalid value in variant construction" cstr_expr.span td.ld.w in
+        let data_size = TypedefMap.data_type_size ci.typedefs ci.macro_defs e_dtype in
+        let (wires', new_w) = if tot_size = tag_size + data_size then
+          WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs [w; w_tag] wires'
+        else begin
+          let (wires', w_pad) = WireCollection.add_literal graph.thread_id ci.typedefs ci.macro_defs
+            (WithLength (tot_size - tag_size - data_size, 0)) wires' in
+          WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs [w_pad; w; w_tag] wires'
+        end in
+        graph.wires <- wires';
+        {ld = { td.ld with w = Some new_w; dtype = enum_ty }}
+      | _ ->
+        let (wires', w_tag) = add_tag () in
+        let (wires', new_w) = if tot_size = tag_size then
+          (wires', w_tag)
+        else begin
+          let (wires', w_pad) = WireCollection.add_literal graph.thread_id ci.typedefs ci.macro_defs
+            (WithLength (tot_size - tag_size, 0)) wires' in
+          WireCollection.add_concat graph.thread_id ci.typedefs ci.macro_defs [w_pad; w_tag] wires'
+        end in
+        graph.wires <- wires';
+        Typing.const_data graph (Some new_w) enum_ty ctx.current
     )
   | List li ->
     let tds = List.map (construct_graphIR graph ci ctx) li in

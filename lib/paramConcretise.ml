@@ -177,16 +177,21 @@ let concretise_message context params param_values (msg : Lang.message_def) =
   {msg with sig_types}
 
 
-let concretise_array_dimm context params param_values (dimm : Lang.array_dimensions) : array_dimm_concrete =
+let concretise_array_dimm ?(macro_defs : Lang.macro_def list = []) context params param_values (dimm : Lang.array_dimensions) : array_dimm_concrete =
   let (int_param_env, _) = build_param_envs context param_values params in
   let lookup id =
     match ParamEnv.concretise_and_get int_param_env (ParamEnv.Param id) with
     | Some v -> v
     | None ->
-      let candidates = ParamEnv.map_list (fun k _ -> (k, "parameter")) int_param_env in
-      raise (Except.TypeError (Except.Text (Printf.sprintf "no parameter named `%s`" id)
+    (* Fall back to a constant defined with `const`. *)
+    match List.find_opt (fun (m : Lang.macro_def) -> m.id = id) macro_defs with
+    | Some m -> m.value
+    | None ->
+      let candidates = ParamEnv.map_list (fun k _ -> (k, "parameter")) int_param_env
+        @ List.map (fun (m : Lang.macro_def) -> (m.id, "constant")) macro_defs in
+      raise (Except.TypeError (Except.Text (Printf.sprintf "no parameter or constant named `%s`" id)
         :: Except.did_you_mean id candidates
-        @ [Except.Note "the size of a channel array is an integer or an integer parameter of the process"]))
+        @ [Except.Note "the size of a channel array is an integer, a constant, an integer parameter of the process, or an arithmetic expression over these"]))
   in
   (* Evaluate a compile-time param_expr by substituting params from the environment *)
   let rec eval_param_expr (pe : ParamEnv.param_expr) : int =
