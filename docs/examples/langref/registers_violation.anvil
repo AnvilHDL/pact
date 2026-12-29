@@ -1,0 +1,8 @@
+proc registers_violation () {
+    reg r : logic[8];
+    loop {
+        let x = *r;
+        set r := *r + 8'd1 >>
+        dprint "%d follows %d" (*r, x)
+    }
+}

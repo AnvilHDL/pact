@@ -191,7 +191,7 @@ Explicit handshake annotations allow the generated signals to conform to an exis
 
 #### Channel Creation
 
-A channel is instantiated from a channel class within a process. A channel declaration binds its two endpoints to identifiers.
+A channel is instantiated from a channel class within a process. A channel declaration binds its two endpoints to identifiers. The endpoints and registers of a process must have distinct identifiers.
 
 ```
 channel-creation ::= chan $identifier -- $identifier :

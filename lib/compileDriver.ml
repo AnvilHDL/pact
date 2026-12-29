@@ -27,6 +27,32 @@ let check_duplicate_procs ?recover cunits =
     ) cunit.procs
   ) (List.rev cunits)
 
+(* Runs once every file is parsed, since an interface may come from an import. *)
+let check_duplicate_names ?recover cunits =
+  let interfaces = List.concat_map (fun (file, (cunit : Lang.compilation_unit)) ->
+    List.map (fun (sd : Lang.session_def Lang.ast_node) -> (sd.d.name, (file, sd))) cunit.session_defs) cunits in
+  List.iter (fun (file_name, (cunit : Lang.compilation_unit)) ->
+    List.iter (fun (proc : Lang.proc_def) ->
+      match proc.body with
+      | Extern _ -> ()
+      | Native body ->
+        (* Interfaces of one process may share an endpoint. *)
+        let header = List.fold_left (fun header (itf : Lang.identifier Lang.ast_node) ->
+          match List.assoc_opt itf.d interfaces with
+          | None -> header
+          | Some (file, sd) ->
+            let is_new (ep : Lang.endpoint_def Lang.ast_node) =
+              not (List.exists (fun (_, (e : Lang.endpoint_def Lang.ast_node)) -> e.d.name = ep.d.name) header) in
+            header @ (List.filter is_new sd.d.params |> List.map (fun ep -> (Some file, ep)))
+        ) (List.map (fun ep -> (None, ep)) proc.args) proc.interface in
+        try WellFormedCheck.check_duplicate_names proc.name header body
+        with Except.TypeError msg ->
+          match recover with
+          | Some report -> report (with_file_name file_name msg)
+          | None -> raise_compile_error (Some file_name) msg
+    ) cunit.procs
+  ) (List.rev cunits)
+
 let parse ?recover config =
   let open Config in
   let toplevel_filename = List.hd config.input_filenames in
@@ -37,6 +63,7 @@ let parse ?recover config =
       | Except.TypeError msg -> raise_compile_error None msg
   );
   check_duplicate_procs ?recover !cunits;
+  check_duplicate_names ?recover !cunits;
   (try SessionHelper.resolve_member_spawns (List.map snd !cunits)
    with Except.TypeError msg ->
      (match recover with Some report -> report msg | None -> raise_compile_error None msg));

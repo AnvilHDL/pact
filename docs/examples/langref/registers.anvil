@@ -1,0 +1,27 @@
+struct point {
+    x : logic[8],
+    y : logic[8]
+}
+
+proc registers () {
+    reg r : logic[8];
+    reg last : logic[8];
+    reg arr : logic[4][8];
+    reg p : point;
+    reg cyc : logic[8];
+    loop {
+        set r := *r + 8'd5 >>
+        dprint "r %d" (*r) >>
+        set p.x := *r;
+        set p.y := 8'd1;
+        set arr[2] := 8'd7;
+        set arr[3][0+:4] := 4'd9 >>
+        dprint "%d %d %d %d" (*p.x, *p.y, *arr[2], *arr[3]) >>
+        set last := *r;
+        set r := *r + 8'd1 >>
+        dprint "%d follows %d" (*r, *last)
+    }
+    loop {
+        set cyc := *cyc + 8'd1
+    }
+}

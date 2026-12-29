@@ -25,6 +25,50 @@ let check_blocking_else span (sty : session_type) =
   in
   go sty
 
+(* Rejects a name declared twice in [scope]; each entry is (name, kind, file, span). *)
+let check_distinct scope (declared : (identifier * string * string option * code_span) list) =
+  let report name (kind1, file1, span1) (kind2, file2, span2) : unit =
+    let open Except in
+    if kind1 <> kind2 then
+      raise (TypeError [
+        Text (Printf.sprintf "`%s` names both an %s and a %s in `%s`" name kind1 kind2 scope);
+        Label (file1, span1, Printf.sprintf "`%s` is an %s here" name kind1);
+        Label (file2, span2, Printf.sprintf "`%s` is a %s here" name kind2);
+        Help (Printf.sprintf "rename the %s or the %s" kind1 kind2)])
+    else if span1 = span2 then
+      raise (TypeError [
+        Text (Printf.sprintf "both endpoints of a channel are named `%s` in `%s`" name scope);
+        Label (file1, span1, "the two endpoints need different names");
+        Help "rename one of the two endpoints"])
+    else
+      raise (TypeError [
+        Text (Printf.sprintf "%s `%s` is declared more than once in `%s`" kind1 name scope);
+        Label (file1, span1, "first declared here");
+        Label (file2, span2, "declared again here");
+        Help (Printf.sprintf "rename or remove one of the two %ss" kind1)])
+  in
+  ignore (List.fold_left (fun seen (name, kind, file, span) ->
+    match Utils.StringMap.find_opt name seen with
+    | Some first -> report name first (kind, file, span); seen
+    | None -> Utils.StringMap.add name (kind, file, span) seen
+  ) Utils.StringMap.empty declared)
+
+let channel_endpoints (channels : channel_def ast_node list) =
+  List.concat_map (fun (ch : channel_def ast_node) ->
+    [(ch.d.endpoint_left, "endpoint", None, ch.span); (ch.d.endpoint_right, "endpoint", None, ch.span)]) channels
+
+(* Endpoints and registers of a process share one namespace. *)
+let check_duplicate_names proc_name (header : (string option * endpoint_def ast_node) list) (body : proc_def_body) =
+  check_distinct proc_name
+    (List.map (fun (file, (ep : endpoint_def ast_node)) -> (ep.d.name, "endpoint", file, ep.span)) header
+     @ channel_endpoints body.channels
+     @ List.map (fun (reg : reg_def ast_node) -> (reg.d.name, "register", None, reg.span)) body.regs)
+
+let check_duplicate_pool_names (pool : interface_pool_def) =
+  check_distinct pool.pool_id (channel_endpoints pool.pool_channels);
+  check_distinct pool.pool_id
+    (List.map (fun (m : interface_mem_def ast_node) -> (m.d.inf_mem_id, "member", None, m.span)) pool.interface_members)
+
 (** Check AST for well-formedness *)
 let syntax_tree_precheck (_config : Config.compile_config) cunit =
   (* just check if the channel definitions have well-formed sync modes *)
@@ -70,5 +114,6 @@ let syntax_tree_precheck (_config : Config.compile_config) cunit =
   ) cunit.channel_classes;
   List.iter (fun (sd : session_def ast_node) -> check_blocking_else sd.d.body.span sd.d.body.d) cunit.session_defs;
   List.iter (fun (pool : interface_pool_def ast_node) ->
+    check_duplicate_pool_names pool.d;
     List.iter (fun (m : interface_mem_def ast_node) ->
       Option.iter (check_blocking_else m.span) m.d.interface_def) pool.d.interface_members) cunit.pools
